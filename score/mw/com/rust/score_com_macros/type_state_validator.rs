@@ -24,9 +24,9 @@ fn parse_name_list_attr(attrs: &[syn::Attribute], attr_name: &str) -> HashSet<St
     let mut names = HashSet::new();
     for attr in attrs {
         if attr.path().is_ident(attr_name) {
-            if let Ok(list) = attr.parse_args_with(
-                syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated,
-            ) {
+            if let Ok(list) =
+                attr.parse_args_with(syn::punctuated::Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated)
+            {
                 for ident in list {
                     names.insert(ident.to_string());
                 }
@@ -42,8 +42,8 @@ fn parse_name_list_attr(attrs: &[syn::Attribute], attr_name: &str) -> HashSet<St
 /// Detects member type by the last segment of each field's type path:
 /// - `FieldPublisher<T>` - generates `update_{name}()` (Uninit-Init) per member.
 ///   Additionally generates `register_set_handler_{name}()` (HandlerNotSet-HandlerSet)
-///   for fields listed in `#[field_setter_list(...)]`, and an optional
-///   `register_get_handler_{name}()` (no type-state step) for fields listed in
+///   for fields listed in `#[field_setter_list(...)]`, and an OPTIONAL
+///   `register_get_handler_{name}()` (no type-state change) for fields listed in
 ///   `#[field_getter_list(...)]`.
 /// - `MethodHandler<Args, Return>` - generates `register_{name}_handler()`
 ///   (HandlerNotSet - HandlerSet) per member.
@@ -56,9 +56,8 @@ fn parse_name_list_attr(attrs: &[syn::Attribute], attr_name: &str) -> HashSet<St
 ///   type-state step and an `Hi` generic parameter.
 /// - `#[field_getter_list(name1, name2, ...)]` - comma-separated field names that have
 ///   the `WithGetter` capability tag. Only these fields get a `register_get_handler_*`
-///   method. It is optional and does not change the type state: like the C++ `SkeletonField`
-///   and AUTOSAR ara::com, a field getter is answered from the latest `update_{name}()` value
-///   unless the runtime supports a custom get handler.
+///   method. It is optional: it does not change the type-state and `offer()` does not
+///   require it. If it is not called, a get request is answered with the latest value.
 ///
 /// Both attributes are emitted by `interface_producer_mixed!` based on the capability
 /// tags declared in the `interface!` macro invocation.
@@ -70,10 +69,10 @@ fn parse_name_list_attr(attrs: &[syn::Attribute], attr_name: &str) -> HashSet<St
 /// - `Hj` tracks set-handler state of setter field `j` (`HandlerNotSet` / `HandlerSet`) - WithSetter fields only
 /// - `Mp` tracks handler state of method member `p` (`HandlerNotSet` / `HandlerSet`)
 ///
+/// The get handler is optional and therefore has no type-state parameter.
+///
 /// `offer()` is only generated for the impl where ALL `Si = Init`, ALL `Hj = HandlerSet`,
-/// ALL `Mp = HandlerSet`. It calls `_offer_internal()` on the wrapped producer. These are the
-/// same preconditions the C++ `SkeletonField` checks at offer time (initial value, set handler)
-/// and that AUTOSAR ara::com requires; a get handler is not one of them.
+/// ALL `Mp = HandlerSet`. It calls `_offer_internal()` on the wrapped producer.
 ///
 /// Entry point on the producer: `init()` - returns the validator with every state
 /// parameter set to its initial value (`Uninit` / `HandlerNotSet`).
@@ -85,18 +84,17 @@ pub fn derive_typestate_validator_impl(input: TokenStream) -> TokenStream {
     let name = &input.ident;
 
     // Extract runtime generic parameter from the first generic param of the struct.
-    let (runtime_param_name, runtime_param_with_bounds) =
-        if let Some(param) = input.generics.params.first() {
-            match param {
-                syn::GenericParam::Type(type_param) => {
-                    let n = &type_param.ident;
-                    (quote! { #n }, quote! { #param })
-                }
-                _ => (quote! { R }, quote! { R: score_com::Runtime + ?Sized }),
-            }
-        } else {
-            (quote! { R }, quote! { R: score_com::Runtime + ?Sized })
-        };
+    let (runtime_param_name, runtime_param_with_bounds) = if let Some(param) = input.generics.params.first() {
+        match param {
+            syn::GenericParam::Type(type_param) => {
+                let n = &type_param.ident;
+                (quote! { #n }, quote! { #param })
+            },
+            _ => (quote! { R }, quote! { R: score_com::Runtime + ?Sized }),
+        }
+    } else {
+        (quote! { R }, quote! { R: score_com::Runtime + ?Sized })
+    };
 
     // Read #[field_setter_list(name1, name2, ...)] and #[field_getter_list(name1, name2, ...)]
     // emitted by interface_producer_mixed! to know which fields have WithSetter / WithGetter.
@@ -107,20 +105,17 @@ pub fn derive_typestate_validator_impl(input: TokenStream) -> TokenStream {
         Data::Struct(data) => match &data.fields {
             Fields::Named(fields) => &fields.named,
             _ => {
-                return syn::Error::new_spanned(
-                    name,
-                    "TypeStateValidator only supports structs with named fields",
-                )
-                .to_compile_error()
-                .into();
-            }
+                return syn::Error::new_spanned(name, "TypeStateValidator only supports structs with named fields")
+                    .to_compile_error()
+                    .into();
+            },
         },
         // TODO: If require support for enum or tuple struct then add support here.
         _ => {
             return syn::Error::new_spanned(name, "TypeStateValidator only supports structs")
                 .to_compile_error()
                 .into();
-        }
+        },
     };
 
     // Classify each field by the last segment of its type path.
@@ -168,7 +163,7 @@ pub fn derive_typestate_validator_impl(input: TokenStream) -> TokenStream {
                                 });
                             }
                         }
-                    }
+                    },
                     "MethodHandler" => {
                         if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
                             if args.args.len() >= 2 {
@@ -185,8 +180,8 @@ pub fn derive_typestate_validator_impl(input: TokenStream) -> TokenStream {
                                 }
                             }
                         }
-                    }
-                    _ => {} // Other fields (e.g. PhantomData) are ignored.
+                    },
+                    _ => {}, // Other fields (e.g. PhantomData) are ignored.
                 }
             }
         }
@@ -209,8 +204,8 @@ pub fn derive_typestate_validator_impl(input: TokenStream) -> TokenStream {
     //   S{i} - update state for field member i         (Uninit / Init)        - ALL fields
     //   H{j} - set-handler state for setter field j    (HandlerNotSet / HandlerSet) - WithSetter only
     //   M{p} - handler state for method member p       (HandlerNotSet / HandlerSet)
+    // The get handler is optional and has no state parameter.
     // Combined order in the validator struct: [S0..Sn, H0..Hm, M0..Mp]
-    // Getter fields have no state param: register_get_handler_{name}() is optional.
 
     let field_update_params: Vec<syn::Ident> = (0..field_members.len())
         .map(|i| syn::Ident::new(&format!("S{}", i), proc_macro::Span::call_site().into()))
@@ -268,8 +263,7 @@ pub fn derive_typestate_validator_impl(input: TokenStream) -> TokenStream {
         .iter()
         .enumerate()
         .map(|(i, member)| {
-            let update_fn =
-                syn::Ident::new(&format!("update_{}", member.ident), member.ident.span());
+            let update_fn = syn::Ident::new(&format!("update_{}", member.ident), member.ident.span());
             let inner_ty = &member.inner_ty;
             let field_ident = &member.ident;
 
@@ -313,10 +307,7 @@ pub fn derive_typestate_validator_impl(input: TokenStream) -> TokenStream {
         .enumerate()
         .map(|(j, &field_idx)| {
             let member = &field_members[field_idx];
-            let register_fn = syn::Ident::new(
-                &format!("register_set_handler_{}", member.ident),
-                member.ident.span(),
-            );
+            let register_fn = syn::Ident::new(&format!("register_set_handler_{}", member.ident), member.ident.span());
             let inner_ty = &member.inner_ty;
             let field_ident = &member.ident;
             let hj_index = n_fields + j;
@@ -339,12 +330,13 @@ pub fn derive_typestate_validator_impl(input: TokenStream) -> TokenStream {
                 where
                     <#runtime_param_name as score_com::Runtime>::FieldPublisher<#inner_ty>: Send,
                 {
-                    pub fn #register_fn<F>(
+                    pub fn #register_fn<F, Fut>(
                         self,
                         handler: F,
                     ) -> #validator_name<#runtime_param_name, #(#after),*>
                     where
-                        F: Fn(#inner_ty) -> #inner_ty + Send + 'static,
+                        F: Fn(#inner_ty) -> Fut + Send + Sync + 'static,
+                        Fut: core::future::Future<Output = #inner_ty> + Send + 'static,
                     {
                         self.producer.#field_ident.register_set_handler(handler);
                         #validator_name {
@@ -358,15 +350,13 @@ pub fn derive_typestate_validator_impl(input: TokenStream) -> TokenStream {
         .collect();
 
     // register_get_handler_{name}() impls - only for WithGetter fields.
-    // Optional: returns the validator unchanged, so offer() does not depend on it.
+    // The get handler is optional: if it is not registered, a get request is answered with the
+    // latest value. Therefore the method does not change the type-state.
     let register_get_handler_methods: Vec<_> = getter_field_indices
         .iter()
         .map(|&field_idx| {
             let member = &field_members[field_idx];
-            let register_fn = syn::Ident::new(
-                &format!("register_get_handler_{}", member.ident),
-                member.ident.span(),
-            );
+            let register_fn = syn::Ident::new(&format!("register_get_handler_{}", member.ident), member.ident.span());
             let inner_ty = &member.inner_ty;
             let field_ident = &member.ident;
 
@@ -376,12 +366,18 @@ pub fn derive_typestate_validator_impl(input: TokenStream) -> TokenStream {
                 where
                     <#runtime_param_name as score_com::Runtime>::FieldPublisher<#inner_ty>: Send,
                 {
-                    pub fn #register_fn<F>(self, handler: F) -> Self
+                    pub fn #register_fn<F>(
+                        self,
+                        handler: F,
+                    ) -> #validator_name<#runtime_param_name, #(#all_params),*>
                     where
-                        F: Fn() -> #inner_ty + Send + 'static,
+                        F: Fn() -> #inner_ty + Send + Sync + 'static,
                     {
                         self.producer.#field_ident.register_get_handler(handler);
-                        self
+                        #validator_name {
+                            producer: self.producer,
+                            _phantom: core::marker::PhantomData,
+                        }
                     }
                 }
             }
@@ -395,10 +391,7 @@ pub fn derive_typestate_validator_impl(input: TokenStream) -> TokenStream {
         .iter()
         .enumerate()
         .map(|(p, member)| {
-            let register_fn = syn::Ident::new(
-                &format!("register_{}_handler", member.ident),
-                member.ident.span(),
-            );
+            let register_fn = syn::Ident::new(&format!("register_{}_handler", member.ident), member.ident.span());
             let args_ty = &member.args_ty;
             let return_ty = &member.return_ty;
             let method_ident = &member.ident;
@@ -455,7 +448,7 @@ pub fn derive_typestate_validator_impl(input: TokenStream) -> TokenStream {
         // register_set_handler_{name}() - transitions Hj: HandlerNotSet - HandlerSet (WithSetter fields only)
         #(#register_set_handler_methods)*
 
-        // register_get_handler_{name}() - optional, no state change (WithGetter fields only)
+        // register_get_handler_{name}() - optional, no type-state change (WithGetter fields only)
         #(#register_get_handler_methods)*
 
         // register_{name}_handler() - transitions Mp: HandlerNotSet - HandlerSet (methods)

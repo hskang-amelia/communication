@@ -39,7 +39,7 @@ of the design-
 - Method calls are always async and every generated wrapper returns `impl Future` and must be `.await`ed.
 - Arguments can be passed by value (copy path) or via pre-allocated pointers (zero-copy path) using the same call site and the compiler selects the correct dispatch based on argument type.
 - Return values are wrapped in `R::MethodReturnSample<T>`, which provides `Deref<Target = T>` access, allowing the runtime to back the return with shared memory without an extra copy.
-- Handler registration on the producer side is enforced at compile time via the type-state validator, `offer()` is only callable after all method handlers are registered. Bypassing the validator and calling `offer()` directly will panic at runtime.
+- Handler registration on the producer side is enforced at compile time via the type-state validator, `offer()` is only callable after all method handlers are registered. Through the `init()` chain, calling `offer()` too early is a compile error. Only if the validator is bypassed and `offer()` is called directly on the producer, it panics at runtime.
 
 Methods are defined as part of an interface via the `interface!` macro alongside events and fields:
 
@@ -47,14 +47,14 @@ Methods are defined as part of an interface via the `interface!` macro alongside
 interface!(
     interface VehicleMethods {
         Id = "VehicleMethodsInterface",
-        update_tire_pressure(Tire) -> (),
-        update_front_tires_pressure(Tire, Tire) -> (),
-        get_tire_pressure() -> Tire,
+        update_tire_pressure: Method(Tire) -> (),
+        update_front_tires_pressure: Method(Tire, Tire) -> (),
+        get_tire_pressure: Method() -> Tire,
     }
 );
 ```
 
-The macro uses `fn`-like syntax: `method_name(ArgType0, ArgType1, ...) -> ReturnType`. For void return, `-> ()` is required.
+The macro uses the same member syntax as events and fields: `method_name: Method(ArgType0, ArgType1, ...) -> ReturnType`. For void return, `-> ()` is required.
 
 ---
 
@@ -275,12 +275,24 @@ consumer.update_tire_pressure(tire_ptr)    // zero-copy path — ZeroCopyArgs Pt
 
 #### `MethodHandlerCall<Args, Return>`
 
-Callable abstraction for handler functions. Any `Fn` closure or function pointer with the matching signature automatically satisfies this trait through blanket impls for all arities.
+Callable abstraction for handler functions. Any `Fn` closure or function pointer with the matching signature that returns a `Future` automatically satisfies this trait through blanket impls for all arities.
 
 ```rust
 pub trait MethodHandlerCall<Args, Return>: Send + Sync + 'static {
-    fn call(&self, args: Args) -> Return;
+    type Fut: Future<Output = Return> + Send + 'static;
+
+    fn call(&self, args: &Args) -> Self::Fut;
 }
+```
+
+The handler receives its arguments by reference and returns a `Future` of the result. The future is `'static`, so it must not borrow from the arguments. A handler that needs argument data inside its async body copies or clones it first. The application chooses the executor that polls the future, the runtime only hands it over.
+
+```rust
+// Argument data is used synchronously, the future does not borrow from it
+.register_calculate_pressure_imbalance_handler(|t1: &Tire, t2: &Tire| {
+    let result = PressureImbalance { delta_kpa: (t1.pressure - t2.pressure).abs() };
+    async move { result }
+})
 ```
 
 ---
@@ -334,15 +346,15 @@ The zero-copy path avoids copying argument data when the runtime backs arguments
 
 ## Interface Macro Integration
 
-The `interface!` macro in `interface_macros.rs` accepts methods using fn-like syntax:
+The `interface!` macro in `interface_macros.rs` accepts methods using the `name: Method(Args) -> Return` syntax:
 
 ```rust
 interface!(
     interface VehicleMethods {
         Id = "VehicleMethodsInterface",
-        update_tire_pressure(Tire) -> (),
-        get_tire_pressure() -> Tire,
-        update_front_tires_pressure(Tire, Tire) -> (),
+        update_tire_pressure: Method(Tire) -> (),
+        get_tire_pressure: Method() -> Tire,
+        update_front_tires_pressure: Method(Tire, Tire) -> (),
     }
 );
 ```
@@ -382,18 +394,18 @@ producer.init()
 producer
     .init()
     .register_update_tire_pressure_handler(process_tire)
-    .register_get_tire_pressure_handler(|| Tire { pressure: 32.0 })
-    .register_update_front_tires_pressure_handler(|t1, t2| { /* ... */ })
+    .register_get_tire_pressure_handler(|| async { Tire { pressure: 32.0 } })
+    .register_update_front_tires_pressure_handler(|t1, t2| { /* ... */ async {} })
     .offer()?;
 ```
 
-Note: For event-only interfaces, `producer.offer()` can be called directly. For methods and fields, `offer()` must be called via the type-state validator path using `producer.init()` and calling `offer()` directly will panic.
+Note: For event-only interfaces, `producer.offer()` can be called directly. For methods and fields, `offer()` must be called via the type-state validator path using `producer.init()` and calling `offer()` directly on the producer (bypassing the validator) will panic at runtime. Within the chain, a missing handler is a compile error.
 
 ---
 
 ## Producer Side API Usage
 
-The following example is drawn from [`com-api-example/src/method_producer.rs`](../../example/com-api-example/src/method_producer.rs).
+The following example is drawn from [`chapter_7/method_producer.rs`](../../doc/tutorial/rust/chapter_7/method_producer.rs).
 
 ```rust
 use score_com::{Builder, InstanceSpecifier, Interface, Producer, Runtime};
@@ -413,17 +425,19 @@ fn create_producer<R: Runtime>(
         // Register with a named function pointer
         .register_update_tire_pressure_handler(process_tire)
         // Register with a closure-zero-argument method returning a value
-        .register_get_tire_pressure_handler(|| Tire { pressure: 32.0 })
+        .register_get_tire_pressure_handler(|| async { Tire { pressure: 32.0 } })
         // Register with a closure-two-argument method
-        .register_update_front_tires_pressure_handler(|t1: Tire, t2: Tire| {
+        .register_update_front_tires_pressure_handler(|t1: &Tire, t2: &Tire| {
             println!("Front tires: {:?}, {:?}", t1, t2);
+            async {}
         })
         .offer()
         .expect("Failed to offer producer")
 }
 
-fn process_tire(tire: Tire) {
+fn process_tire(tire: &Tire) -> std::future::Ready<()> {
     println!("Tire pressure: {:?}", tire);
+    std::future::ready(())
 }
 ```
 
@@ -431,14 +445,14 @@ Key points:
 
 - `producer.init()` returns the generated `Validator` type; each `register_*` call advances the type-state.
 - Handlers are registered before `offer()`, which is the only way to make the service discoverable.
-- Handlers may be closures or function pointers-any type satisfying `MethodHandlerCall<Args, Return>`.
+- Handlers may be closures or function pointers that return a `Future`, i.e. any type satisfying `MethodHandlerCall<Args, Return>`.
 - The runtime may call handlers concurrently. Handlers must synchronise any shared mutable state internally.
 
 ---
 
 ## Consumer Side API Usage
 
-The following examples are drawn from [`com-api-example/src/method_consumer.rs`](../../example/com-api-example/src/method_consumer.rs).
+The following examples are drawn from [`chapter_7/method_consumer.rs`](../../doc/tutorial/rust/chapter_7/method_consumer.rs).
 
 All method calls return `impl Future<Output = Result<R::MethodReturnSample<T>>>` and must be `.await`ed.
 The returned sample implements `Deref<Target = T>`.
@@ -505,6 +519,16 @@ All `LolaMethodCaller` and `LolaMethodHandler` methods in `com-api-runtime-lola/
 
 See: <https://github.com/eclipse-score/communication/issues/782>
 
+Until implemented, an interface containing a Method type panics at consumer creation with the Mock and LoLa runtimes. Keep such interfaces out of the default example binary.
+
+### TBD: Method handler return path
+
+The C++ handler is `void(ReturnType&, const Args&...)` and writes straight into the reply buffer. The Rust handler returns the value from a `'static` future, which costs an extra copy on the producer side and prevents borrowing the arguments inside the async body. To be decided at LoLa method handler implementation time.
+
+### TBD: Zero-copy argument safety
+
+`assume_init()` on an unwritten argument slot is undefined behavior once real shared memory backs it. To be decided at LoLa method caller implementation time, when argument pointers refer to shared memory.
+
 ### Issue #781 — Implement RAII lifecycle on `MethodInArgPtr<T>` concrete types
 
 `MethodInArgPtr<T>` is now a trait (not a struct). Each runtime has its own concrete type (`LolaMethodInArgPtr<T>`, `MockMethodInArgPtr<T>`) that currently holds only `PhantomData`. Once shared-memory layout is added, these types need to store a real FFI slot pointer and implement `Drop` to release the slot if `invoke_zero_copy` is never called — analogous to `AllocateePtrWrapper` / `LolaBinding` in the event design.
@@ -514,3 +538,50 @@ See: <https://github.com/eclipse-score/communication/issues/781>
 ### If required add a blocking `.wait()` convenience for sync callers
 
 Method calls return futures. Callers without an async executor must bring their own (e.g. `futures::executor::block_on`). A convenience wrapper-similar to what `block_on` provides-should be added so that synchronous application code can call methods without pulling in an async runtime.
+
+### TBD: Application errors returned by method handlers
+
+Handlers return a plain `Return` value (wrapped in a future) and have no way to report an application-level error to the caller. To be decided at runtime implementation time:
+
+- Use a `#[repr(C)]` tagged result (ok value or error code) as the handler return type, so it can cross the Rust and C++ boundary.
+- Define how it maps to the C++ side (`score::Result` and its error codes).
+- Both languages must agree on the wire representation (layout, tag values, error code space).
+
+The same applies to the field set handler, since fields reuse the method machinery. End-to-end protection also affects the error model and must be considered together with this item and the handler return path.
+
+### TBD: Consumer-side error cases
+
+The following cases are not yet specified and are to be decided at runtime implementation time:
+
+- The provider stops offering the service during a pending call.
+- A call times out.
+- The consumer drops a pending call future.
+
+The same applies to field get and set calls.
+
+### Handler concurrency and signature
+
+The runtime may dispatch calls concurrently to the same handler (see the notes above) and `MethodHandlerCall` requires `Send + Sync`. This stays the contract. The current IPC engine serializes calls, but handlers must not rely on that, because enabling concurrency later would silently break them.
+
+Decided: handlers return a `Future` instead of a plain value (implemented in `MethodHandlerCall` and the field set handler). Changing the signature later would be a breaking change for every provider. The alternative, spawning synchronous blocking callbacks on a LoLa thread pool, could exhaust the pool under contention.
+
+- A `Future` lets provider code suspend until the result is available. Synchronous handlers remain possible by returning an already completed future.
+- The executor is chosen by the user (the application), not owned by the runtime. The runtime produces the handler futures and the application can poll them on the executor of its choice through an optional hook (see below).
+- User code that cannot get rid of blocking calls must spawn its own thread (pool) and bridge between sync and async. This is expected to be a rare case.
+
+#### Executor hook and `block_on` fallback (LoLa)
+
+In the C++ LoLa binding the method handler callback has the form `void(QualityType, in_args, return_buf)` and the reply is sent right after it returns. The field set handler is also called synchronously. The LoLa runtime therefore cannot simply hand the handler future over. The callback thread has to wait until the future completes. Agreed approach:
+
+- The application can register an optional executor hook `spawn(future)`. The runtime passes the handler future to it and the callback thread waits for completion.
+- If no hook is set, the runtime runs the future with `block_on` on the callback thread.
+- A future that never completes blocks that connection, as a blocking C++ handler does today.
+- Without a hook, a handler that awaits something tied to the application's own executor (e.g. a tokio timer or channel) may hang or panic. Applications using such an executor should set the hook.
+- Each in-flight call occupies one callback thread until its future completes. The `Future` signature therefore does not avoid pool exhaustion on LoLa until the C++ side supports a deferred reply.
+- True async completion, timeouts and handler errors would need a deferred reply with an error result in the C++ `SkeletonMethod` (the reply already carries `MethodErrc`). This is not planned on the C++ side for now. If it is added, the Rust handler error type can be mapped onto `MethodErrc` (see the TBD on application errors above).
+
+Still to be decided at runtime implementation time:
+
+- The exact signature of the executor hook and how it fits the existing cancellation and tokio integration.
+- The returned future is `'static` and cannot borrow from the by-reference arguments. Whether owned or pointer-wrapped arguments would be more ergonomic is to be revisited.
+- The field get handler stays synchronous because it returns the latest value immediately.

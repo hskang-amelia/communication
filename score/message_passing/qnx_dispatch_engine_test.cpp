@@ -14,6 +14,11 @@
 
 #include "score/message_passing/resource_manager_fixture_base.h"
 
+#include <array>
+#include <limits>
+#include <utility>
+#include <vector>
+
 namespace score::message_passing
 {
 namespace
@@ -154,6 +159,51 @@ TEST_F(QnxDispatchEngineTestFixture, EngineCreationAndDestruction)
     server_helper_.HelperInsertDispatchBlockError(ENOMEM);
 
     ExpectEngineDestructed();
+}
+
+class QnxDispatchEngineMessageSizeTest : public QnxDispatchEngineTestFixture,
+                                         public WithParamInterface<std::pair<std::uint32_t, std::uint32_t>>
+{
+};
+
+TEST_P(QnxDispatchEngineMessageSizeTest, ConfiguresFullReceiveExtentBeforeContextAllocation)
+{
+    const auto [payload_size, receive_size] = GetParam();
+    ExpectEngineConstructed(receive_size);
+    EngineConfig config{};
+    config.max_message_size = payload_size;
+    QnxDispatchEngine engine(std::move(config), MoveMockOsResources());
+    ExpectEngineDestructed();
+}
+
+constexpr auto kWriteOverhead = static_cast<std::uint32_t>(sizeof(io_write_t) + sizeof(std::uint8_t));
+constexpr auto kMaxReceiveSize = static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
+
+INSTANTIATE_TEST_SUITE_P(PayloadSizes,
+                         QnxDispatchEngineMessageSizeTest,
+                         Values(std::make_pair(0U, 2088U),
+                                std::make_pair(2048U, 2088U),
+                                std::make_pair(2088U - kWriteOverhead, 2088U),
+                                std::make_pair(2089U - kWriteOverhead, 2089U),
+                                std::make_pair(6000U, 6000U + kWriteOverhead),
+                                std::make_pair(kMaxReceiveSize - kWriteOverhead, kMaxReceiveSize)));
+
+TEST_F(QnxDispatchEngineDeathTest, EngineCreation_ReceiveSizeOverflow)
+{
+    EngineConfig config{};
+    config.max_message_size = kMaxReceiveSize - kWriteOverhead + 1U;
+    std::optional<QnxDispatchEngine> engine;
+    EXPECT_DEATH(engine.emplace(std::move(config), MoveMockOsResources()),
+                 "max_message_size exceeds the QNX receive size limit");
+}
+
+TEST_F(QnxDispatchEngineDeathTest, EngineCreation_MaximumUnsignedPayload)
+{
+    EngineConfig config{};
+    config.max_message_size = std::numeric_limits<std::uint32_t>::max();
+    std::optional<QnxDispatchEngine> engine;
+    EXPECT_DEATH(engine.emplace(std::move(config), MoveMockOsResources()),
+                 "max_message_size exceeds the QNX receive size limit");
 }
 
 TEST_F(QnxDispatchEngineDeathTest, PosixEndpoint_RegisterNotOnCallbackThread)
@@ -424,6 +474,54 @@ TEST_F(QnxDispatchEngineTestFixture, PosixEndpoint)
     done.get_future().wait();
 }
 
+TEST_F(QnxDispatchEngineTestFixture, PosixEndpointUnregistersEventsReturnedByRegistration)
+{
+    WithEngineRunning();
+
+    // like the QNX kernel, MsgRegisterEvent() turns the sigevent into a handle in place;
+    // MsgUnregisterEvent() only accepts that handle, not a sigevent rebuilt from the original values
+    constexpr std::array<unsigned, 2U> kEventHandles{0x11U, 0x22U};
+    std::size_t registered_count{0U};
+    std::vector<sigevent> unregistered_events{};
+    EXPECT_CALL(*channel_, MsgRegisterEvent)
+        .Times(2)
+        .WillRepeatedly([&kEventHandles, &registered_count](sigevent* const ev, auto) {
+            ev->sigev_notify |= SIGEV_FLAG_HANDLE;
+            ev->sigev_handle = kEventHandles.at(registered_count++);
+            return score::cpp::expected_blank<score::os::Error>{};
+        });
+    EXPECT_CALL(*channel_, MsgSend).Times(1);
+    EXPECT_CALL(*channel_, MsgUnregisterEvent).Times(2).WillRepeatedly([&unregistered_events](sigevent* const ev) {
+        unregistered_events.push_back(*ev);
+        return score::cpp::expected_blank<score::os::Error>{};
+    });
+
+    // use the engine-provided way to run the code on the requirered thread
+    ISharedResourceEngine::CommandQueueEntry command;
+    std::promise<void> done;
+    engine_->EnqueueCommand(
+        command,
+        ISharedResourceEngine::TimePoint{},
+        [this, &done](auto) noexcept {
+            ISharedResourceEngine::PosixEndpointEntry posix_endpoint{};
+            posix_endpoint.fd = kTestCoid;
+            posix_endpoint.disconnect = [&done]() {
+                done.set_value();
+            };
+            engine_->RegisterPosixEndpoint(posix_endpoint);
+            engine_->UnregisterPosixEndpoint(posix_endpoint);
+        },
+        this);
+    done.get_future().wait();
+
+    ASSERT_EQ(unregistered_events.size(), kEventHandles.size());
+    for (std::size_t i = 0U; i < kEventHandles.size(); ++i)
+    {
+        EXPECT_NE(unregistered_events[i].sigev_notify & SIGEV_FLAG_HANDLE, 0);
+        EXPECT_EQ(unregistered_events[i].sigev_handle, kEventHandles[i]);
+    }
+}
+
 TEST_F(QnxDispatchEngineTestFixture, PosixEndpointEventFailures)
 {
     std::int32_t register_error_counter{0};
@@ -449,7 +547,8 @@ TEST_F(QnxDispatchEngineTestFixture, PosixEndpointEventFailures)
 
     EXPECT_CALL(*channel_, MsgRegisterEvent).Times(2).WillRepeatedly(Return(kFakeOsError));
     EXPECT_CALL(*channel_, MsgSend).Times(1).WillOnce(Return(kFakeOsError));
-    EXPECT_CALL(*channel_, MsgUnregisterEvent).Times(2);
+    // events that failed to register are not unregistered
+    EXPECT_CALL(*channel_, MsgUnregisterEvent).Times(0);
 
     // use the engine-provided way to run the code on the requirered thread
     ISharedResourceEngine::CommandQueueEntry command;
@@ -471,6 +570,48 @@ TEST_F(QnxDispatchEngineTestFixture, PosixEndpointEventFailures)
 
     EXPECT_EQ(register_error_counter, 2);
     EXPECT_EQ(send_error_counter, 1);
+}
+
+TEST_F(QnxDispatchEngineTestFixture, PosixEndpointUnregisterEventFailures)
+{
+    std::int32_t unregister_error_counter{0};
+    LoggingCallback logger = [&unregister_error_counter](LogSeverity severity, LogItems items) -> void {
+        if ((severity == LogSeverity::kError) && (items.size() > 2U) &&
+            std::holds_alternative<std::string_view>(items[2]))
+        {
+            const auto& desc = std::get<std::string_view>(items[2]);
+            if (desc.find("MsgUnregisterEvent") != desc.npos)
+            {
+                ++unregister_error_counter;
+            }
+        }
+    };
+
+    WithEngineRunning(std::move(logger));
+
+    EXPECT_CALL(*channel_, MsgRegisterEvent).Times(2);
+    EXPECT_CALL(*channel_, MsgSend).Times(1);
+    EXPECT_CALL(*channel_, MsgUnregisterEvent).Times(2).WillRepeatedly(Return(kFakeOsError));
+
+    // use the engine-provided way to run the code on the requirered thread
+    ISharedResourceEngine::CommandQueueEntry command;
+    std::promise<void> done;
+    engine_->EnqueueCommand(
+        command,
+        ISharedResourceEngine::TimePoint{},
+        [this, &done](auto) noexcept {
+            ISharedResourceEngine::PosixEndpointEntry posix_endpoint{};
+            posix_endpoint.fd = kTestCoid;
+            posix_endpoint.disconnect = [&done]() {
+                done.set_value();
+            };
+            engine_->RegisterPosixEndpoint(posix_endpoint);
+            engine_->UnregisterPosixEndpoint(posix_endpoint);
+        },
+        this);
+    done.get_future().wait();
+
+    EXPECT_EQ(unregister_error_counter, 2);
 }
 
 TEST_F(QnxDispatchEngineTestFixture, PosixEndpointCoidDeathPulse)

@@ -39,7 +39,7 @@ Rust Communication library provides the Field based communication pattern (mostl
 - A field combines three orthogonal capabilities, each activated by a tag in the `interface!` macro: **`WithGetter`** (async get), **`WithSetter`** (async set), and **`WithNotifier`** (subscribe to value-change notifications like Event).
 - Field get and set on the consumer side are modelled as `MethodCaller`-based callers, reusing the full Method infrastructure (async futures, `MethodReturnSample<T>`, copy path) without a separate field-specific method design.
 - Field publish on the producer side uses a dedicated `FieldPublisher` trait that provides `update()` (copy path) and `allocate()` + `FieldSampleMut::update()` (zero-copy path).
-- Handler registration on the producer side is enforced at compile time via the type-state validator: `register_set_handler_{name}` must be called for every `WithSetter` field and the field's initial value must be set via `update_{name}()` for every field, all before `offer()` becomes available. Bypassing the validator and calling `offer()` directly will panic at runtime.
+- Handler registration on the producer side is enforced at compile time via the type-state validator: `register_set_handler_{name}` must be called for every `WithSetter` field and the field's initial value must be set via `update_{name}()` for every field, all before `offer()` becomes available. `register_get_handler_{name}` is optional. Without it a get request is answered with the latest value. Through the `init()` chain, calling `offer()` too early is a compile error. Only if the validator is bypassed and `offer()` is called directly on the producer, it panics at runtime.
 
 Fields are defined as part of an interface via the `interface!` macro alongside events and methods:
 
@@ -53,7 +53,7 @@ interface!(
 );
 ```
 
-The macro uses `name: Field<T, Tags>` syntax. At least one capability tag is required; `Field<T>` without tags is a compile error.
+The macro uses `name: Field<T, Tags>` syntax. At least one capability tag is required `Field<T>` without tags is a compile error.
 
 ---
 
@@ -133,17 +133,20 @@ pub trait FieldPublisher<T: CommData + Debug, R: Runtime + ?Sized> {
 
     fn update(&self, value: T) -> Result<()>;
 
-    fn register_set_handler(&self, callback: impl Fn(T) + Send + 'static);
+    fn register_set_handler<F, Fut>(&self, callback: F)
+    where
+        F: Fn(T) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = T> + Send + 'static;
 
-    fn register_get_handler(&self, callback: impl Fn() -> T + Send + 'static);
+    fn register_get_handler(&self, callback: impl Fn() -> T + Send + Sync + 'static);
 }
 ```
 
 `update()` is the copy-path publish. For zero-copy writes, use `allocate()` to get an uninitialised slot and then call `write()` and then `update()`.
 
-`register_set_handler` is called by the middleware whenever a consumer calls `set_{name}()`. It is required in the producer `init()` chain and tracked by the type-state validator (see [Type-State Validator](#type-state-validator)).
+`register_set_handler` is called by the middleware whenever a consumer calls `set_{name}()`. The callback receives the proposed value and returns a `Future` of the value to accept, as in C++ where the handler can adjust the accepted value. Like method handlers, the future is polled on the executor chosen by the application and must not borrow from the argument. Handlers require `Send + Sync`, like method handlers, because they may be invoked concurrently with each other and with `update()`. It is required in the producer `init()` chain and tracked by the type-state validator (see [Type-State Validator](#type-state-validator)).
 
-`register_get_handler` is called by the middleware whenever a consumer calls `get_{name}()`. It is optional and not tracked by the type-state validator: without it, `get_{name}()` is answered with the latest value, as in the C++ `SkeletonField` and AUTOSAR ara::com (where a get handler is "fully optional"). The LoLa runtime does not support a custom get handler and only logs when one is registered.
+`register_get_handler` is optional. If it is not registered, the middleware answers a consumer `get_{name}()` with the latest value, as the C++ `SkeletonField` does. If registered, the callback is invoked for each get and overrides the default. This is a deliberate override: the returned value may differ from the one delivered to subscribers via `update()`, so a producer that registers it takes responsibility for keeping get results and notifications consistent. The default should be preferred unless custom read logic is needed. It is not tracked by the type-state validator. If the underlying communication layer turns out to require a get handler, it must be made mandatory again (see [Mandatory get handler if required by the underlying communication](#mandatory-get-handler-if-required-by-the-underlying-communication)).
 
 #### `FieldGetCaller<T, R>` and `FieldSetCaller<T, R>`
 
@@ -207,7 +210,7 @@ exhaust:   Field<Exhaust, WithGetter>,
 
 | Tag | Consumer-side generated code | Producer-side impact |
 |-----|------------------------------|----------------------|
-| `WithGetter` | `{name}_get: R::FieldGetCaller<T>` + `get_{name}() -> impl Future<...>` | `register_get_handler_{name}()` **optional** (no type-state step; default answers with the latest value) |
+| `WithGetter` | `{name}_get: R::FieldGetCaller<T>` + `get_{name}() -> impl Future<...>` | `register_get_handler_{name}()` **optional**, not type-state tracked (default: latest value) |
 | `WithSetter` | `{name}_set: R::FieldSetCaller<T>` + `set_{name}(val) -> impl Future<...>` | `register_set_handler_{name}()` **required** in `init()` chain (type-state guarded: `HandlerNotSet` - `HandlerSet`) |
 | `WithNotifier` | `{name}: R::FieldSubscriber<T>` (subscribe via `.subscribe(n)`) | Field value changes via `update()` notify all active subscribers |
 
@@ -271,8 +274,8 @@ For each field the macro generates:
 
 **On `VehicleFieldValidator<R, ...>`** (returned by `producer.init()`):
 - `update_left_tire(value: T) -> Result<Self>` — sets the initial field value; advances the type-state from `Uninit` to `Init`. **Generated for every field.**
-- `register_set_handler_left_tire(fn)` — registers the set callback; advances `HandlerNotSet` - `HandlerSet`. **Generated only for `WithSetter` fields.**
-- `register_get_handler_left_tire(fn)` — optionally registers a custom get callback; does not change the type state. **Generated only for `WithGetter` fields.**
+- `register_set_handler_left_tire(fn)` — registers the set callback advances `HandlerNotSet` - `HandlerSet`. **Generated only for `WithSetter` fields.**
+- `register_get_handler_left_tire(fn)` — optionally registers a custom get callback and does not change the type-state. Without it a get returns the latest value. **Generated only for `WithGetter` fields.**
 
 The `interface_producer_mixed!` macro emits `#[field_setter_list(left_tire, exhaust)]` and `#[field_getter_list(left_tire, exhaust)]` struct-level attributes on the producer struct so the `TypeStateValidator` proc-macro knows which steps to generate.
 
@@ -288,11 +291,11 @@ The `type_state_validator` proc-macro generates a compile-time state machine on 
 - **Initial value** (`Si`): transitions from `Uninit` to `Init` when `update_{name}()` is called — **all fields, always**.
 - **Set handler** (`Hj`): transitions from `HandlerNotSet` to `HandlerSet` when `register_set_handler_{name}()` is called — **`WithSetter` fields only**.
 
-`register_get_handler_{name}()` (`WithGetter` fields only) is optional and returns the validator unchanged.
+The get handler is optional and is not tracked: `register_get_handler_{name}()` (`WithGetter` fields only) can be called or skipped and returns the same validator type.
 
 For methods, `Mp` tracks handler registration as before.
 
-`offer()` is only available once all `Si = Init`, all `Hj = HandlerSet`, and all `Mp = HandlerSet`, the same preconditions the C++ `SkeletonField` checks at offer time (`kFieldValueIsNotValid`, `kSetHandlerNotSet`). Calling `offer()` before completing the chain is a compile error. A field with only `WithNotifier` (no getter, no setter) only requires `update_*` before `offer()`.
+`offer()` is only available once all `Si = Init`, all `Hj = HandlerSet`, and all `Mp = HandlerSet`. Calling `offer()` before completing the chain is a compile error. A field with only `WithNotifier` or `WithGetter` (no setter) only requires `update_*` before `offer()`.
 
 ```rust
 // Compile error: offer() not available until all update_* and handler steps are done
@@ -304,27 +307,26 @@ producer.init()
 ```
 
 ```rust
-// Correct: all fields initialised and all tag-gated handlers registered
+// Correct: all fields initialised and all required handlers registered
 producer
     .init()
-    .register_set_handler_left_tire(|val: Tire| {
+    .register_set_handler_left_tire(|val: Tire| async move {
         println!("Received tire set: {:?}", val);
+        val
     })
-    .register_set_handler_exhaust(|val: Exhaust| {
-        let _ = val;
-    })
+    .register_set_handler_exhaust(|val: Exhaust| async move { val })
     .update_left_tire(initial_tire_value)?
     .update_exhaust(initial_exhaust_value)?
     .offer()?;
 ```
 
-Note: For event-only interfaces, `producer.offer()` can be called directly. For fields (and methods), `offer()` must be reached via the `producer.init()` chain, and calling `offer()` directly will panic at runtime.
+Note: For event-only interfaces, `producer.offer()` can be called directly. For fields (and methods), `offer()` must be reached via the `producer.init()` chain, and calling `offer()` directly on the producer (bypassing the validator) will panic at runtime. Within the chain, a missing step is a compile error.
 
 ---
 
 ## Producer Side API Usage
 
-The following example is drawn from [`com-api-example/src/field_producer.rs`](../../example/com-api-example/src/field_producer.rs).
+The following example is drawn from [`chapter_6/field_producer.rs`](../../doc/tutorial/rust/chapter_6/field_producer.rs).
 
 ```rust
 use score_com::{Builder, FieldPublisher, InstanceSpecifier, Interface, Producer, Runtime};
@@ -348,12 +350,12 @@ where
     producer
         .init()
         // Register set-handler callbacks - required before offer() for WithSetter fields
-        .register_set_handler_left_tire(move |val: Tire| {
+        .register_set_handler_left_tire(move |val: Tire| async move {
             println!("Received tire pressure update: {:?}", val);
+            val
         })
-        .register_set_handler_exhaust(|val: Exhaust| {
-            let _ = val;
-        })
+        .register_set_handler_exhaust(|val: Exhaust| async move { val })
+        // No get-handler is registered: get requests are answered with the latest updated value.
         // Set initial field values - required before offer() for all fields
         .update_left_tire(initial_tire_value)
         .expect("Failed to update left_tire field")
@@ -366,9 +368,9 @@ where
 
 Key points:
 
-- `producer.init()` returns the generated `Validator` type; each `register_set_handler_*` and `update_*` call advances the type-state. `register_get_handler_*` is optional and leaves it unchanged.
+- `producer.init()` returns the generated `Validator` type. Each `register_set_handler_*` and `update_*` call advances the type-state. `register_get_handler_*` is optional and does not.
 - All required steps must complete before `offer()` is available. The order of calls is flexible.
-- `register_set_handler_*` is only generated for `WithSetter` fields; the optional `register_get_handler_*` is only generated for `WithGetter` fields. Fields without `WithSetter` only require `update_*`.
+- `register_set_handler_*` is only generated for `WithSetter` fields. `register_get_handler_*` is only generated for `WithGetter` fields. Fields without `WithSetter` only require `update_*`.
 - After `offer()`, the returned `OfferedProducer` holds the live `FieldPublisher` instances for ongoing `update()` calls.
 
 To update a field at runtime after offering:
@@ -393,7 +395,7 @@ fn offered_producer_process<R: Runtime>(offered_producer: VehicleFieldOfferedPro
 
 ## Consumer Side API Usage
 
-The following examples are drawn from [`com-api-example/src/field_consumer.rs`](../../example/com-api-example/src/field_consumer.rs).
+The following examples are drawn from [`chapter_6/field_consumer.rs`](../../doc/tutorial/rust/chapter_6/field_consumer.rs).
 
 ### Async get - read the current field value
 
@@ -445,6 +447,29 @@ Note: `subscribe()` consumes the `FieldSubscriber` struct field by value. The `{
 ### LoLa runtime FFI implementation for fields
 
 All `LolaFieldSubscriber`, `LolaFieldSubscription`, `LolaFieldPublisher`, `LolaFieldGetCaller`, and `LolaFieldSetCaller` methods in `com-api-runtime-lola` are currently `todo!()` placeholders. The FFI bindings to the underlying C++ middleware for field subscribe/notify, get, set, and update are not yet implemented. This blocks all end-to-end field tests.
+
+Until implemented, an interface containing a Field type panics at consumer creation with the Mock and LoLa runtimes. Keep such interfaces out of the default example binary.
+
+### Public `FieldPublisher::register_get_handler`
+
+C++ `SkeletonField` has no public user get handler. `RegisterGetHandler()` is private and answers with the latest value. A custom Rust handler can return a value that differs from what subscribers received through `update()`. The get handler is also sync (`Fn() -> T`) while the set handler is async, which is asymmetric. To be decided at LoLa field producer implementation time.
+
+### `subscribe(self)` versus the `get_x(&self)` and `set_x(&self)` wrappers
+
+`subscribe` takes the field consumer by value. The generated wrappers borrow the whole consumer, so they cannot be used once a field has been moved by `subscribe`. Only the raw `{name}_get` and `{name}_set` callers survive the partial move. The mixed example carries a `TODO: Ordering workaround`. C++ `ProxyField::Subscribe()` does not consume the field. To be decided at LoLa field consumer implementation time.
+
+### Set handler semantics
+
+The C++ handler is `void(FieldType&)`. It edits the value in place, runs under a per-field mutex, and the middleware then calls `Send()` and can return an error to the proxy. The Rust handler is `Fn(T) -> Fut<Output = T>`. To be decided at LoLa field producer implementation time:
+
+- Error path so that a handler can reject a value. The result type becomes `Result<T>` and maps to `score::Result` and `MethodErrc` (see the error items in the method design document).
+- Serialization of set calls per field, as in C++ (one slot, no extra allocation). The runtime must keep this guarantee even if the engine later dispatches concurrently.
+- Document that the returned value is published to subscribers (the C++ `Send`).
+- Executor hook. LoLa invokes handlers synchronously on the message passing thread, so a `block_on` fallback can deadlock if the future needs an executor on that thread. The signature of the `spawn(future)` hook is still TBD.
+
+### Mandatory get handler if required by the underlying communication
+
+The get handler is currently optional because the C++ `SkeletonField` installs an internal default that returns the latest value. If the underlying communication layer needs a user-provided get handler for correct operation, `register_get_handler_{name}` must be kept mandatory. In that case the type-state validator must again track a get-handler state for every `WithGetter` field, and `offer()` must only be available once it is `HandlerSet`.
 
 ### Zero-copy set path on the consumer side
 

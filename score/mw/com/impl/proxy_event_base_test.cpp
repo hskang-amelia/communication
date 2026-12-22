@@ -29,6 +29,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace score::mw::com::impl
@@ -124,6 +125,10 @@ using ProxyEventBaseSubscribeFixture = ProxyEventBaseFixture<T>;
 TYPED_TEST_SUITE(ProxyEventBaseSubscribeFixture, MyTypes, );
 
 template <typename T>
+using ProxyEventBaseSubscribeDeathTest = ProxyEventBaseFixture<T>;
+TYPED_TEST_SUITE(ProxyEventBaseSubscribeDeathTest, MyTypes, );
+
+template <typename T>
 using ProxyEventBaseGetSubscriptionStatefixture = ProxyEventBaseFixture<T>;
 TYPED_TEST_SUITE(ProxyEventBaseGetSubscriptionStatefixture, MyTypes, );
 
@@ -147,10 +152,25 @@ TEST(ProxyEventBaseTest, NotCopyable)
     static_assert(!std::is_copy_assignable<ProxyEventBase>::value, "Is wrongly copyable");
 }
 
-TEST(ProxyEventBaseTest, IsMoveable)
+/// \brief Exposes the protected move operations of ProxyEventBase, as derived classes (e.g. ProxyEvent) do.
+class MoveableProxyEventBase : public ProxyEventBase
 {
-    static_assert(std::is_move_constructible<ProxyEventBase>::value, "Is not move constructible");
-    static_assert(std::is_move_assignable<ProxyEventBase>::value, "Is not move assignable");
+  public:
+    using ProxyEventBase::ProxyEventBase;
+    MoveableProxyEventBase(MoveableProxyEventBase&&) noexcept = default;
+    MoveableProxyEventBase& operator=(MoveableProxyEventBase&&) noexcept = default;
+};
+
+TEST(ProxyEventBaseTest, IsNotMoveableByUsers)
+{
+    static_assert(!std::is_move_constructible<ProxyEventBase>::value, "Is wrongly move constructible");
+    static_assert(!std::is_move_assignable<ProxyEventBase>::value, "Is wrongly move assignable");
+}
+
+TEST(ProxyEventBaseTest, DerivedClassIsMoveable)
+{
+    static_assert(std::is_move_constructible<MoveableProxyEventBase>::value, "Is not move constructible");
+    static_assert(std::is_move_assignable<MoveableProxyEventBase>::value, "Is not move assignable");
 }
 
 TYPED_TEST(ProxyEventBaseUnsubscribeFixture, CallingUnsubscribeWhileSubscribedCallsUnsubscribeOnBinding)
@@ -620,6 +640,31 @@ TYPED_TEST(AServiceElement,
     EXPECT_FALSE(binding_event_receive_handler);
 }
 
+TYPED_TEST(AServiceElement, UnsettingTheReceiveHandlerFromWithinTheReceiveHandlerSucceedsWithoutDeadlock)
+{
+    // Given a Service Element, that is connected to a mock binding
+    this->ThatCapturesTheReceiveHandlerGivenToBinding();
+
+    // and given a receive handler which un-sets itself when it is invoked
+    bool unset_succeeded{false};
+    auto& service_element = *this->service_element_;
+    const auto set_handler_result = service_element.SetReceiveHandler(EventReceiveHandler{[&]() {
+        unset_succeeded = service_element.UnsetReceiveHandler().has_value();
+    }});
+    ASSERT_TRUE(set_handler_result.has_value());
+
+    // Expecting that the un-set is dispatched to the binding
+    EXPECT_CALL(*this->mock_service_element_binding_, UnsetReceiveHandler()).WillOnce(Return(score::Result<void>{}));
+
+    // When the binding invokes the receive handler
+    auto binding_event_receive_handler = this->GetBindingDependentHandler().lock();
+    ASSERT_TRUE(binding_event_receive_handler);
+    std::ignore = (*binding_event_receive_handler)();
+
+    // Then the un-set from within the receive handler returns without deadlocking and succeeds
+    EXPECT_TRUE(unset_succeeded);
+}
+
 TYPED_TEST(ProxyEventBaseSubscribeFixture, CallingSubscribeWhileUnsubscribedDispatchesToBinding)
 {
     this->RecordProperty("lobster-tracing",
@@ -859,6 +904,51 @@ TYPED_TEST(ProxyEventBaseSubscribeFixture,
     EXPECT_EQ(subscribe_result.error(), ComErrc::kMaxSampleCountNotRealizable);
 }
 
+TYPED_TEST(ProxyEventBaseSubscribeFixture, CallingSubscribeWhileBindingReturnsInvalidSubscriptionStateDoesNotDispatch)
+{
+    const std::uint8_t max_sample_count{7U};
+
+    // Given a Service Element, that is connected to a mock binding
+    this->CreateServiceElement();
+
+    // Expecting that GetSubscriptionState is called once and returns a value which is not a valid SubscriptionState
+    EXPECT_CALL(*this->mock_service_element_binding_, GetSubscriptionState())
+        .WillOnce(Return(static_cast<SubscriptionState>(100U)));
+
+    // and that neither GetMaxSampleCount nor Subscribe will be called on the binding
+    EXPECT_CALL(*this->mock_service_element_binding_, GetMaxSampleCount()).Times(0);
+    EXPECT_CALL(*this->mock_service_element_binding_, Subscribe(_)).Times(0);
+
+    // When Subscribe is called on the Service Element
+    const auto subscribe_result = this->service_element_->Subscribe(max_sample_count);
+
+    // Then the result will not contain an error
+    EXPECT_TRUE(subscribe_result.has_value());
+}
+
+TYPED_TEST(ProxyEventBaseSubscribeDeathTest, CallingSubscribeWhileSubscribedWithoutMaxSampleCountInBindingTerminates)
+{
+    const auto CallSubscribeWhileSubscribedWithoutMaxSampleCount = [this]() {
+        const std::uint8_t max_sample_count{7U};
+
+        // Given a Service Element, that is connected to a mock binding
+        this->CreateServiceElement();
+
+        // and given that the binding reports being subscribed
+        EXPECT_CALL(*this->mock_service_element_binding_, GetSubscriptionState())
+            .WillOnce(Return(SubscriptionState::kSubscribed));
+
+        // but that the binding has no current max sample count set
+        EXPECT_CALL(*this->mock_service_element_binding_, GetMaxSampleCount()).WillOnce(Return(std::nullopt));
+
+        // When Subscribe is called on the Service Element
+        std::ignore = this->service_element_->Subscribe(max_sample_count);
+    };
+
+    // Then the program terminates since a max sample count must be set when subscribed
+    EXPECT_DEATH(CallSubscribeWhileSubscribedWithoutMaxSampleCount(), ".*");
+}
+
 TYPED_TEST(ProxyEventBaseGetSubscriptionStatefixture, GetSubscriptionStateDispatchesToBinding)
 {
     this->RecordProperty("lobster-tracing",
@@ -1031,10 +1121,10 @@ TEST(ProxyEventBaseTest, MoveConstructingProxyEventDoesNotCrash)
     auto& mock_proxy_event_binding = *mock_proxy_event_binding_ptr;
 
     // Given a Service Element, that is connected to a mock binding
-    ProxyEventBase dummy_event{kEventName, std::move(mock_proxy_event_binding_ptr)};
+    MoveableProxyEventBase dummy_event{kEventName, std::move(mock_proxy_event_binding_ptr)};
 
     // And a new Service Element is created with the move constructor
-    ProxyEventBase dummy_event_2{std::move(dummy_event)};
+    MoveableProxyEventBase dummy_event_2{std::move(dummy_event)};
 
     // Expect that Subscribe is called on the binding only once
     EXPECT_CALL(mock_proxy_event_binding, GetSubscriptionState()).WillOnce(Return(SubscriptionState::kNotSubscribed));
@@ -1053,10 +1143,10 @@ TEST(ProxyEventBaseTest, MoveAssigningProxyEventDoesNotCrash)
     auto& mock_proxy_event_binding = *mock_proxy_event_binding_ptr;
 
     // Given a Service Element, that is connected to a mock binding
-    ProxyEventBase dummy_event{kEventName, std::move(mock_proxy_event_binding_ptr)};
+    MoveableProxyEventBase dummy_event{kEventName, std::move(mock_proxy_event_binding_ptr)};
 
     // And a new Service Element is created and move assigned
-    ProxyEventBase dummy_event_2{kEventName2, std::make_unique<StrictMock<mock_binding::ProxyEvent>>()};
+    MoveableProxyEventBase dummy_event_2{kEventName2, std::make_unique<StrictMock<mock_binding::ProxyEvent>>()};
     dummy_event_2 = std::move(dummy_event);
 
     // Expect that Subscribe is called on the binding only once

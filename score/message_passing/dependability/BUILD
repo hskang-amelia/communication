@@ -26,6 +26,7 @@ component(
     ],
     requirements = [
         "//score/message_passing/dependability/requirements:component_requirements",
+        "//score/message_passing/dependability/safety_analysis:message_passing_safety_measures",
     ],
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:linux"],
@@ -90,5 +91,6 @@ dependable_element(
         "//third_party/score_baselibs:containers",
         "//third_party/score_baselibs:futurecpp",
         "//third_party/score_baselibs:os",
+        "//third_party/score_baselibs:utils",
     ],
 )

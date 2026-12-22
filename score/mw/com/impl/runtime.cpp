@@ -159,13 +159,23 @@ Result<void> Runtime::HandleAddonConfiguration(const Configuration& config)
                                     "Please remove global configuration from add-on configuration.";
     }
 
-    const auto merge_result = Runtime::getInstanceInternal().MergeAdditionalConfiguration(std::move(config));
+    const auto merge_result = Runtime::getInstanceInternal().MergeAdditionalConfiguration(config);
     if (!merge_result.has_value())
     {
         mw::log::LogError("lola") << merge_result.error();
         std::terminate();
     }
     return {};
+}
+
+Configuration Runtime::GetConfiguration()
+{
+    if (!initialization_config_.has_value())
+    {
+        runtime::RuntimeConfiguration runtime_configuration{};
+        return configuration::Parse(runtime_configuration.GetConfigurationPath().Native());
+    }
+    return std::move(initialization_config_.value());
 }
 
 auto Runtime::getInstance() -> IRuntime&
@@ -180,12 +190,6 @@ auto Runtime::getInstance() -> IRuntime&
     }
 }
 
-// Suppress "AUTOSAR C++14 A15-5-3" rule findings. This rule states: "The std::terminate() function shall not be called
-// implicitly". This is a false positive, std::terminate() is implicitly called from 'initialization_config_.value()'
-// in case initialization_config_ doesn't have a value but as we check before with 'has_value()' so no way for throwing
-// std::bad_optional_access which leds to std::terminate(). This suppression should be removed after fixing
-// [Ticket-173043](broken_link_j/Ticket-173043)
-// coverity[autosar_cpp14_a15_5_3_violation : FALSE]
 Runtime& Runtime::getInstanceInternal()
 {
     TouchStaticDependencies();
@@ -195,21 +199,9 @@ Runtime& Runtime::getInstanceInternal()
     return singleton::MeyerSingleton<Runtime>::GetInstanceInitializedWithCallable([]() -> Runtime {
         std::lock_guard<std::mutex> lock{mutex_};
         runtime_initialization_locked_ = true;
-        if (!initialization_config_.has_value())
-        {
-            runtime::RuntimeConfiguration runtime_configuration{};
-            auto configuration = configuration::Parse(runtime_configuration.GetConfigurationPath().Native());
-            auto tracing_config = ParseTraceConfig(configuration);
-            return Runtime{std::make_pair(std::move(configuration), std::move(tracing_config))};
-        }
-        else
-        {
-            auto tracing_config = ParseTraceConfig(initialization_config_.value());
-            auto configuration_pair =
-                std::make_pair(std::move(initialization_config_.value()), std::move(tracing_config));
-            initialization_config_.reset();
-            return Runtime{std::move(configuration_pair)};
-        }
+        auto configuration = Runtime::GetConfiguration();
+        auto tracing_config = ParseTraceConfig(configuration);
+        return Runtime{std::make_pair(std::move(configuration), std::move(tracing_config))};
     });
 }
 
@@ -232,11 +224,7 @@ Runtime::Runtime(std::pair<Configuration&&, std::optional<TracingFilterConfig>&&
     {
         if (tracing_filter_configuration_.has_value())
         {
-            // LCOV_EXCL_START (Tool incorrectly marks this line as not covered. However, the lines before and after
-            // are covered so this is clearly an error by the tool. Suppression can be removed when bug is fixed in
-            // Ticket-Ticket-184255).
             std::unordered_map<BindingType, tracing::IBindingTracingRuntime*> binding_tracing_runtimes{};
-            // LCOV_EXCL_STOP
             for (auto& binding_runtime : binding_runtimes_)
             {
                 SCORE_LANGUAGE_FUTURECPP_ASSERT_PRD_MESSAGE(
@@ -289,7 +277,7 @@ std::vector<InstanceIdentifier> Runtime::resolve(const InstanceSpecifier& specif
 
 Result<void> Runtime::MergeAdditionalConfiguration(const Configuration& additional_configuration) noexcept
 {
-    const auto merge_result = configuration_.MergeServiceEntries(std::move(additional_configuration));
+    const auto merge_result = configuration_.MergeServiceEntries(additional_configuration);
     if (!merge_result.has_value())
     {
         return merge_result;

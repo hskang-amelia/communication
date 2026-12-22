@@ -33,13 +33,13 @@ on:
         type: string
         default: "false"
     secrets:
-      UBUNTU_SNAPSHOT_MIRROR_URL:
-        required: false
       SCORE_QNX_LICENSE:
         required: false
       SCORE_QNX_USER:
         required: false
       SCORE_QNX_PASSWORD:
+        required: false
+      SCORE_BOT_QNX_PKG_PAT:
         required: false
 
 jobs:
@@ -80,7 +80,6 @@ jobs:
         with:
           disk-cache: ""
           cache-mode: ${{ inputs.cache-mode }}
-          ubuntu-snapshot-mirror-url: ${{ secrets.UBUNTU_SNAPSHOT_MIRROR_URL }}
 
       - name: Fetch dependencies (--nobuild)
         if: inputs.fetch-only == 'true'
@@ -136,13 +135,13 @@ jobs:
         with:
           disk-cache: ""
           cache-mode: ${{ inputs.cache-mode }}
-          ubuntu-snapshot-mirror-url: ${{ secrets.UBUNTU_SNAPSHOT_MIRROR_URL }}
 
       - name: Run CodeQL analysis (QNX, --config=qnx)
         id: run-codeql-qnx
         env:
           SCORE_QNX_USER: ${{ secrets.SCORE_QNX_USER }}
           SCORE_QNX_PASSWORD: ${{ secrets.SCORE_QNX_PASSWORD }}
+          SCORE_GITHUB_TOKEN: ${{ secrets.SCORE_BOT_QNX_PKG_PAT }}
         run: |
           set -euo pipefail
 
@@ -185,7 +184,6 @@ jobs:
         with:
           disk-cache: ""
           cache-mode: ${{ inputs.cache-mode }}
-          ubuntu-snapshot-mirror-url: ${{ secrets.UBUNTU_SNAPSHOT_MIRROR_URL }}
 
       - name: Download Linux SARIF
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

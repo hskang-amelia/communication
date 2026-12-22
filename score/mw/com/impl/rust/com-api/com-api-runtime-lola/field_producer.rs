@@ -30,6 +30,7 @@
 //!   value set through `update()` or an accepted set call, so the callback is not installed (logged).
 
 use core::fmt::Debug;
+use std::sync::{Mutex, MutexGuard};
 
 use bridge_ffi_rs::FFIBridge;
 use score_com_concept::{
@@ -54,6 +55,25 @@ pub struct LolaFieldPublisher<T: CommData + Debug, B: FFIBridge> {
     bridge: B,
     /// Keeps the shared skeleton alive for the field FFI calls below.
     provider: LolaProviderInfo<B>,
+    /// Serializes every use of the field's C++ `SkeletonEvent`: `update()` (which sends through it
+    /// inside `SkeletonField::Update`) and an allocated sample from `allocate()` until it is sent or
+    /// dropped. The LoLa `SkeletonEvent` must not be used by several threads in parallel
+    /// (skeleton_event.h), and `Runtime::FieldPublisher` must be `Sync`.
+    event_lock: Mutex<()>,
+}
+
+// SAFETY: a shared `&LolaFieldPublisher` only reaches the C++ field and its event through
+// `update()` and `allocate()`, and both hold `event_lock` for as long as they use them (an allocated
+// sample keeps the guard until it is sent or dropped), so the event is never used in parallel. `T` is
+// `Send` (`CommData: Reloc: Send`); `register_*_handler` only hand boxed, `Send` closures to C++.
+unsafe impl<T: CommData + Debug, B: FFIBridge> Sync for LolaFieldPublisher<T, B> {}
+
+impl<T: CommData + Debug, B: FFIBridge> LolaFieldPublisher<T, B> {
+    /// The guarded section holds no Rust state, so a poisoned lock (a panic while a sample was
+    /// held) leaves nothing inconsistent and is simply taken over.
+    fn lock_event(&self) -> MutexGuard<'_, ()> {
+        self.event_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 impl<T: CommData + Debug, B: FFIBridge> FieldPublisher<T, LolaRuntimeImpl<B>> for LolaFieldPublisher<T, B> {
@@ -69,6 +89,7 @@ impl<T: CommData + Debug, B: FFIBridge> FieldPublisher<T, LolaRuntimeImpl<B>> fo
             identifier,
             bridge: instance_info.bridge().clone(),
             provider: instance_info,
+            event_lock: Mutex::new(()),
         })
     }
 
@@ -77,12 +98,15 @@ impl<T: CommData + Debug, B: FFIBridge> FieldPublisher<T, LolaRuntimeImpl<B>> fo
             .notifier
             .as_ref()
             .ok_or(Error::EventError(EventFailedReason::EventNotAvailable))?;
+        let guard = self.lock_event();
         Ok(LolaFieldSampleMaybeUninit {
             inner: notifier.allocate()?,
+            _event_guard: guard,
         })
     }
 
     fn update(&self, value: T) -> Result<()> {
+        let _event_guard = self.lock_event();
         // SAFETY: skeleton_ptr() is valid while self.provider is alive; value is a live T for the call
         // (C++ copies it).
         let updated = unsafe {
@@ -100,7 +124,11 @@ impl<T: CommData + Debug, B: FFIBridge> FieldPublisher<T, LolaRuntimeImpl<B>> fo
         }
     }
 
-    fn register_set_handler(&self, callback: impl Fn(T) -> T + Send + 'static) {
+    fn register_set_handler<F, Fut>(&self, callback: F)
+    where
+        F: Fn(T) -> Fut + Send + Sync + 'static,
+        Fut: core::future::Future<Output = T> + Send + 'static,
+    {
         let handler: BoxedFieldSetHandlerFn = Box::new(move |value_ptr: *mut u8| {
             let value_ptr = value_ptr as *mut T;
             // SAFETY: C++ (SkeletonField<T>'s set handler) passes a pointer to its live, initialized T,
@@ -108,7 +136,9 @@ impl<T: CommData + Debug, B: FFIBridge> FieldPublisher<T, LolaRuntimeImpl<B>> fo
             // back in, so the slot holds exactly one live T again when C++ resumes.
             unsafe {
                 let requested = value_ptr.read();
-                value_ptr.write(callback(requested));
+                // C++ sends the accepted value right after this callback returns, so the handler
+                // future is driven to completion here (block_on fallback, see method.rs).
+                value_ptr.write(futures::executor::block_on(callback(requested)));
             }
         });
         let raw = Box::into_raw(handler);
@@ -135,7 +165,7 @@ impl<T: CommData + Debug, B: FFIBridge> FieldPublisher<T, LolaRuntimeImpl<B>> fo
         }
     }
 
-    fn register_get_handler(&self, _callback: impl Fn() -> T + Send + 'static) {
+    fn register_get_handler(&self, _callback: impl Fn() -> T + Send + Sync + 'static) {
         // SkeletonField<T> installs its own get handler in PrepareOffer(), answering with the latest
         // field value, and offers no way to replace it.
         log::warn!(
@@ -148,6 +178,8 @@ impl<T: CommData + Debug, B: FFIBridge> FieldPublisher<T, LolaRuntimeImpl<B>> fo
 #[derive(Debug)]
 pub struct LolaFieldSampleMut<'a, T: CommData + Debug, B: FFIBridge> {
     inner: LolaSampleMut<'a, T, B>,
+    /// Declared after `inner`, so the event lock is released only after the slot is sent or freed.
+    _event_guard: MutexGuard<'a, ()>,
 }
 
 impl<'a, T: CommData + Debug, B: FFIBridge> core::ops::Deref for LolaFieldSampleMut<'a, T, B> {
@@ -167,6 +199,7 @@ impl<'a, T: CommData + Debug, B: FFIBridge> SampleMut<T> for LolaFieldSampleMut<
 impl<'a, T: CommData + Debug, B: FFIBridge> FieldSampleMut<T> for LolaFieldSampleMut<'a, T, B> {
     fn update(self) -> Result<()> {
         // Mirrors EventSampleMut::send() for events — commits the write and notifies subscribers.
+        // The event guard is released when `self` is dropped, after the send.
         self.inner.send()
     }
 }
@@ -177,11 +210,11 @@ impl<'a, T: CommData + Debug, B: FFIBridge> FieldSampleMut<T> for LolaFieldSampl
 #[derive(Debug)]
 pub struct LolaFieldSampleMaybeUninit<'a, T: CommData + Debug, B: FFIBridge> {
     inner: LolaSampleMaybeUninit<'a, T, B>,
+    /// See `LolaFieldSampleMut::_event_guard`.
+    _event_guard: MutexGuard<'a, ()>,
 }
 
-impl<'a, T: CommData + Debug, B: FFIBridge> AsMut<core::mem::MaybeUninit<T>>
-    for LolaFieldSampleMaybeUninit<'a, T, B>
-{
+impl<'a, T: CommData + Debug, B: FFIBridge> AsMut<core::mem::MaybeUninit<T>> for LolaFieldSampleMaybeUninit<'a, T, B> {
     fn as_mut(&mut self) -> &mut core::mem::MaybeUninit<T> {
         self.inner.as_mut()
     }
@@ -193,6 +226,7 @@ impl<'a, T: CommData + Debug, B: FFIBridge> SampleMaybeUninitTrait<T> for LolaFi
     fn write(self, value: T) -> LolaFieldSampleMut<'a, T, B> {
         LolaFieldSampleMut {
             inner: self.inner.write(value),
+            _event_guard: self._event_guard,
         }
     }
 
@@ -200,6 +234,7 @@ impl<'a, T: CommData + Debug, B: FFIBridge> SampleMaybeUninitTrait<T> for LolaFi
         LolaFieldSampleMut {
             // SAFETY: forwarded from this function's own caller-provided safety contract.
             inner: unsafe { self.inner.assume_init() },
+            _event_guard: self._event_guard,
         }
     }
 }
@@ -209,9 +244,9 @@ mod test {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    use crate::producer::{NativeSkeletonHandle, SkeletonInstanceManager};
     use bridge_ffi_mock::{MockFFIBridge, MockPointerAllocator, SharedMockBridge};
     use bridge_ffi_rs::{FatPtr, SkeletonBase};
-    use crate::producer::{NativeSkeletonHandle, SkeletonInstanceManager};
     use mockall::Sequence;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,13 +312,14 @@ mod test {
             });
 
         let skel_cleanup = skeleton_alloc.clone();
-        mock.expect_destroy_skeleton().in_sequence(&mut seq).returning(move |ptr| {
-            assert!(skel_cleanup.free(ptr), "destroy_skeleton called with unknown pointer");
-        });
+        mock.expect_destroy_skeleton()
+            .in_sequence(&mut seq)
+            .returning(move |ptr| {
+                assert!(skel_cleanup.free(ptr), "destroy_skeleton called with unknown pointer");
+            });
 
         let bridge = SharedMockBridge::new(mock);
-        let spec = bridge_ffi_rs::InstanceSpecifier::try_from("/test_instance")
-            .expect("valid instance specifier");
+        let spec = bridge_ffi_rs::InstanceSpecifier::try_from("/test_instance").expect("valid instance specifier");
         let skeleton_handle = NativeSkeletonHandle::<SharedMockBridge>::new(&bridge, "", &spec)
             .expect("create_skeleton mock should not fail");
         let provider = LolaProviderInfo::new_for_test(
@@ -297,6 +333,7 @@ mod test {
             identifier: "speed",
             bridge: bridge.clone(),
             provider,
+            event_lock: Mutex::new(()),
         };
 
         publisher
@@ -304,8 +341,10 @@ mod test {
             .expect("update should succeed when the field FFI does");
         assert_eq!(*updated.lock().expect("lock"), Some(FieldTestValue { value: 7 }));
 
-        publisher.register_set_handler(|requested: FieldTestValue| FieldTestValue {
-            value: requested.value.min(100),
+        publisher.register_set_handler(|requested: FieldTestValue| async move {
+            FieldTestValue {
+                value: requested.value.min(100),
+            }
         });
         let set_fat_ptr = captured_set
             .lock()

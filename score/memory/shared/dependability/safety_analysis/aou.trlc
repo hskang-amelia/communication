@@ -1,0 +1,114 @@
+/********************************************************************************
+ * Copyright (c) 2026 Contributors to the Eclipse Foundation
+ *
+ * See the NOTICE file(s) distributed with this work for additional
+ * information regarding copyright ownership.
+ *
+ * This program and the accompanying materials are made available under the
+ * terms of the Apache License Version 2.0 which is available at
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ ********************************************************************************/
+package MemoryShared
+
+import ScoreReq
+
+ScoreReq.AoU AccessToSharedMemoryObjectsAlwaysViaLibrary {
+    description = "The user shall access shared memory objects and their creation lock files only via the shared memory library; no software element shall create, open or remove them directly via operating system calls."
+    safety = ScoreReq.Asil.B
+    note = "The library synchronizes creating and opening via the creation lock files and applies the requested permissions to the shared memory objects. Direct access via the operating system bypasses both, e.g. removing a creation lock file lets other processes access a shared memory object before its creator has completed it."
+    version = 1
+}
+
+ScoreReq.AoU RemoveWhileResourceHeld {
+    description = """The user shall call SharedMemoryFactory::Remove for a shared memory object only in a process that has created or opened it
+    and still holds a SharedMemoryResource of it."""
+    safety = ScoreReq.Asil.B
+    note = """Remove only unlinks objects contained in the process-local registry, which holds an object only while a SharedMemoryResource of it exists.
+    Otherwise Remove does not unlink the name and, as it returns no result, does not report this to the caller."""
+    version = 1
+}
+
+ScoreReq.AoU RemoveOnlyViaSharedMemoryFactory {
+    description = "The user shall remove a shared memory object only via SharedMemoryFactory::Remove and shall not call SharedMemoryResource::UnlinkFilesystemEntry directly."
+    safety = ScoreReq.Asil.B
+    note = """A direct call unlinks the name without removing the object from the process-local registry.
+    If another process then creates an object of the same name, a later Remove in this process unlinks the name of that new object."""
+    version = 1
+}
+
+ScoreReq.AoU MemoryResourceProxyBoundsCheckingNotDisabled {
+    description = "The user shall not disable the bounds checking of MemoryResourceProxy via MemoryResourceProxy::EnableBoundsChecking."
+    safety = ScoreReq.Asil.B
+    note = "The bounds check detects a proxy that refers to a memory resource other than the one it is located in; it is a process-wide setting and enabled by default."
+    version = 1
+}
+
+ScoreReq.AoU RestrictedWriteAccessToSharedMemoryObjects {
+    description = """The user shall grant write access to a shared memory object only to software elements developed according to ASIL B.
+    Each software element shall write only within memory allocated for its use through the allocation interface of the shared memory library."""
+    safety = ScoreReq.Asil.B
+    note = """The shared memory library stores management data, including the allocation position, inside the shared memory object. Every software element with write access can modify this data.
+    Writing outside the memory allocated for the software element can modify the management data, causing overlapping allocations, or another allocation, corrupting its data."""
+    version = 1
+}
+
+ScoreReq.AoU ReadOnlyAccessAppliesPerProcess {
+    description = "The user shall not use the access mode of a shared memory object to achieve freedom from interference between software elements of the same process."
+    safety = ScoreReq.Asil.B
+    note = """The access mode is applied per process: a shared memory object is mapped once per process, and Open returns an object already opened
+    in the calling process with the access it was first opened with, so a read-only request can return a mapping that can be written."""
+    version = 1
+}
+
+ScoreReq.AoU ProviderUserIdsUnique {
+    description = """The user shall configure the system so that no software element that is not an expected provider of a shared memory object
+    runs under the user ID of an expected provider."""
+    safety = ScoreReq.Asil.B
+    note = """The allowed-provider check compares the user ID of the creator of a shared memory object; a software element running under the user ID
+    of an allowed provider cannot be distinguished from it."""
+    version = 1
+}
+
+ScoreReq.AoU OffsetPtrBoundsCheckingNotDisabled {
+    description = """The user shall not disable the bounds checking of OffsetPtr via EnableOffsetPtrBoundsChecking in a process in which a software element
+    relies on it, and shall not call EnableOffsetPtrBoundsChecking concurrently with another call of it or with the use of OffsetPtrs."""
+    safety = ScoreReq.Asil.B
+    note = "Bounds checking of OffsetPtr is a process-wide setting, enabled by default; its state is not synchronized between threads."
+    version = 1
+}
+
+ScoreReq.AoU OffsetPtrIndexWithinTarget {
+    description = "The user shall access elements via an OffsetPtr only with an index within the array the OffsetPtr points to."
+    safety = ScoreReq.Asil.B
+    note = """As for raw pointers, the index is added to the offset without an overflow check; the bounds check only detects targets outside
+    the shared memory object."""
+    version = 1
+}
+
+ScoreReq.AoU OffsetPtrUsedOnlyWhileObjectMapped {
+    description = "The user shall not use an OffsetPtr copied out of a shared memory object after the SharedMemoryResource of that object has been destroyed."
+    safety = ScoreReq.Asil.B
+    note = """Such an OffsetPtr keeps the bounds of the object from the time of the copy; after the object is unmapped,
+    its target and the stored bounds no longer refer to mapped memory of that object."""
+    version = 1
+}
+
+ScoreReq.AoU OffsetPtrSwapOnlyWithinObjects {
+    description = "The user shall swap OffsetPtrs only if both are located within shared memory objects."
+    safety = ScoreReq.Asil.B
+    note = """Swapping does not keep the bounds that an OffsetPtr outside any shared memory object took along when it was copied from a shared memory object,
+    so its later accesses are not bounds checked."""
+    version = 1
+}
+
+ScoreReq.AoU AllocatorConstructedWithMemoryResource {
+    description = """The user shall allocate data in a shared memory object only with a PolymorphicOffsetPtrAllocator created from the memory resource
+    of that shared memory object. The user shall not use a default-constructed PolymorphicOffsetPtrAllocator for such data, also not by assigning a container that uses one."""
+    safety = ScoreReq.Asil.B
+    note = """A default-constructed PolymorphicOffsetPtrAllocator allocates from the process heap, which other processes cannot access.
+    Assigning a container also copies its allocator."""
+    version = 1
+}
+

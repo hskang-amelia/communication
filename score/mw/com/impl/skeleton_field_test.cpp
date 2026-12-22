@@ -106,7 +106,8 @@ template <typename SendAction>
 auto SendCopyCheck(TestSampleType expected_value, SendAction send_action)
 {
     return WithArg<0>(
-        Invoke([expected_value, send_action](SampleAllocateePtr<TestSampleType> sample_ptr) mutable -> Result<void> {
+        Invoke([expected_value, send_action](SampleAllocateePtr<void> erased_sample_ptr) mutable -> Result<void> {
+            SampleAllocateePtr<TestSampleType> sample_ptr{std::move(erased_sample_ptr)};
             EXPECT_EQ(*sample_ptr, expected_value);
             return send_action();
         }));
@@ -638,7 +639,8 @@ TEST_F(SkeletonFieldZeroCopyUpdateTest, CallingZeroCopyUpdateAfterOfferServiceDi
     // value (via the explicit zero-copy Update() call below) which returns an empty result
     EXPECT_CALL(skeleton_field_binding_mock_, Send(An<SampleAllocateePtr<void>>(), _))
         .WillOnce(SendCopyCheck(kDummyInitialValue))
-        .WillOnce(WithArg<0>(Invoke([new_value](SampleAllocateePtr<TestSampleType> sample_ptr) -> Result<void> {
+        .WillOnce(WithArg<0>(Invoke([new_value](SampleAllocateePtr<void> erased_sample_ptr) -> Result<void> {
+            SampleAllocateePtr<TestSampleType> sample_ptr{std::move(erased_sample_ptr)};
             EXPECT_EQ(*sample_ptr, new_value);
             return {};
         })));
@@ -701,7 +703,8 @@ TEST_F(SkeletonFieldZeroCopyUpdateTest, CallingZeroCopyUpdateAfterOfferServicePr
     // value (via the explicit zero-copy Update() call below) which returns an error
     EXPECT_CALL(skeleton_field_binding_mock_, Send(An<SampleAllocateePtr<void>>(), _))
         .WillOnce(SendCopyCheck(kDummyInitialValue))
-        .WillOnce(WithArg<0>(Invoke([new_value](SampleAllocateePtr<TestSampleType> sample_ptr) -> Result<void> {
+        .WillOnce(WithArg<0>(Invoke([new_value](SampleAllocateePtr<void> erased_sample_ptr) -> Result<void> {
+            SampleAllocateePtr<TestSampleType> sample_ptr{std::move(erased_sample_ptr)};
             EXPECT_EQ(*sample_ptr, new_value);
             return MakeUnexpected(ComErrc::kInvalidBindingInformation);
         })));
@@ -1234,6 +1237,54 @@ TEST_F(SkeletonFieldSetHandlerTest, PrepareOfferSucceedsWithoutHandlerWhenWithSe
     const auto result = unit.my_dummy_field_.PrepareOffer();
 
     // Then it succeeds
+    EXPECT_TRUE(result.has_value());
+}
+
+TEST_F(SkeletonFieldSetHandlerTest, RegisterSetHandlerFailsWhileFieldIsOffered)
+{
+    GivenAFieldWithSetterAndGetterEnabled();
+
+    // Given a set handler is registered and the field is offered
+    ASSERT_TRUE(unit_->my_setter_field_.RegisterSetHandler([](TestSampleType& /*value*/) noexcept {}).has_value());
+    ASSERT_TRUE(unit_->my_setter_field_.Update(kDummyInitialValue).has_value());
+    ASSERT_TRUE(unit_->my_setter_field_.PrepareOffer().has_value());
+
+    // When RegisterSetHandler is called again while the field is still offered
+    const auto result = unit_->my_setter_field_.RegisterSetHandler([](TestSampleType& /*value*/) noexcept {});
+
+    // Then it fails with kRegisterHandlerNotAllowedWhileOffered
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), ComErrc::kRegisterHandlerNotAllowedWhileOffered);
+}
+
+TEST_F(SkeletonFieldSetHandlerTest, RegisterSetHandlerSucceedsAfterPrepareStopOffer)
+{
+    GivenAFieldWithSetterAndGetterEnabled();
+
+    // Given a set handler is registered and the field is offered
+    ASSERT_TRUE(unit_->my_setter_field_.RegisterSetHandler([](TestSampleType& /*value*/) noexcept {}).has_value());
+    ASSERT_TRUE(unit_->my_setter_field_.Update(kDummyInitialValue).has_value());
+    ASSERT_TRUE(unit_->my_setter_field_.PrepareOffer().has_value());
+
+    // When the field is stop-offered
+    unit_->my_setter_field_.PrepareStopOffer();
+
+    // Then RegisterSetHandler can be called again successfully
+    const auto result = unit_->my_setter_field_.RegisterSetHandler([](TestSampleType& /*value*/) noexcept {});
+    EXPECT_TRUE(result.has_value());
+}
+
+TEST_F(SkeletonFieldSetHandlerTest, RegisterSetHandlerSucceedsBeforeFieldIsEverOffered)
+{
+    GivenAFieldWithSetterAndGetterEnabled();
+
+    // Given a set handler is registered without the field ever having been offered
+    ASSERT_TRUE(unit_->my_setter_field_.RegisterSetHandler([](TestSampleType& /*value*/) noexcept {}).has_value());
+
+    // When RegisterSetHandler is called again
+    const auto result = unit_->my_setter_field_.RegisterSetHandler([](TestSampleType& /*value*/) noexcept {});
+
+    // Then it still succeeds since the field was never offered
     EXPECT_TRUE(result.has_value());
 }
 

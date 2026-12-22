@@ -67,10 +67,6 @@ std::unique_ptr<score::os::IAccessControlList> CreateAccessControlList(
 
 bool checkUidMatch(const uid_t providerUid, const score::cpp::span<const uid_t> allowedProviders) noexcept
 {
-    if (providerUid == score::os::Unistd::instance().getuid())
-    {
-        return true;
-    }
     return std::find(allowedProviders.begin(), allowedProviders.end(), providerUid) != allowedProviders.end();
 }
 
@@ -391,13 +387,9 @@ auto SharedMemoryFactoryImpl::RemoveStaleArtefacts(const std::string& path) noex
     }
     else
     {
-        // Suppress "AUTOSAR C++14 A0-1-1", The rule states: "A project shall not contain instances of non-volatile
-        // variables being given values that are not subsequently used"
-        // Rationale: There is no variable defined in the following line.
-        score::mw::log::LogError("shm")
-            // coverity[autosar_cpp14_a0_1_1_violation : FALSE]
-            << __func__ << __LINE__ << "Unexpected error while trying to unlink shared-memory in typed memory"
-            << "Reason: " << unlink_result.error();
+        score::mw::log::LogError("shm") << __func__ << __LINE__
+                                        << "Unexpected error while trying to unlink shared-memory in typed memory"
+                                        << "Reason: " << unlink_result.error();
     }
 }
 

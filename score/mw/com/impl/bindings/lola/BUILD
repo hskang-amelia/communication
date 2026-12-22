@@ -284,8 +284,6 @@ cc_library(
         "//score/mw/com/impl/bindings/lola/test_doubles:__pkg__",
     ],
     deps = [
-        "//score/memory/shared:managed_memory_resource",
-        "//score/memory/shared:polymorphic_offset_ptr_allocator",
         "@score_baselibs//score/containers:non_relocatable_vector",
     ],
 )
@@ -335,8 +333,6 @@ cc_library(
         "//score/mw/com/impl/bindings/lola/test_doubles:__pkg__",
     ],
     deps = [
-        ":application_id_pid_mapping",
-        ":application_id_pid_mapping_entry",
         ":element_fq_id",
         ":event_control",
         ":event_data_control",
@@ -577,43 +573,6 @@ cc_library(
 )
 
 cc_library(
-    name = "application_id_pid_mapping",
-    srcs = ["application_id_pid_mapping.cpp"],
-    hdrs = ["application_id_pid_mapping.h"],
-    implementation_deps = ["@score_baselibs//score/mw/log"],
-    tags = ["FFI"],
-    visibility = ["//score/mw/com/impl/bindings/lola:__subpackages__"],
-    deps = [
-        ":application_id_pid_mapping_entry",
-        ":register_pid_fake",
-        "@score_baselibs//score/concurrency:atomic_indirector",
-        "@score_baselibs//score/containers:dynamic_array",
-    ],
-)
-
-cc_library(
-    name = "application_id_pid_mapping_entry",
-    srcs = ["application_id_pid_mapping_entry.cpp"],
-    hdrs = ["application_id_pid_mapping_entry.h"],
-    implementation_deps = ["@score_baselibs//score/mw/log"],
-    tags = ["FFI"],
-    visibility = ["//score/mw/com/impl/bindings/lola:__subpackages__"],
-    deps = [],
-)
-
-cc_library(
-    name = "register_pid_fake",
-    srcs = ["register_pid_fake.cpp"],
-    hdrs = ["register_pid_fake.h"],
-    tags = ["FFI"],
-    visibility = ["//score/mw/com/impl:__subpackages__"],
-    deps = [
-        ":application_id_pid_mapping_entry",
-        "@score_baselibs//score/containers:dynamic_array",
-    ],
-)
-
-cc_library(
     name = "event_data_control",
     srcs = ["event_data_control.cpp"],
     hdrs = ["event_data_control.h"],
@@ -724,6 +683,8 @@ cc_library(
         ":event_slot_status",
         ":provider_event_data_control_local_view",
         "@score_baselibs//score/concurrency:atomic_indirector",
+        "@score_baselibs//score/language/futurecpp",
+        "@score_baselibs//score/language/safecpp/safe_math",
     ],
 )
 
@@ -973,16 +934,6 @@ cc_unit_test(
 )
 
 cc_unit_test(
-    name = "application_id_pid_mapping_test",
-    srcs = ["application_id_pid_mapping_test.cpp"],
-    deps = [
-        ":application_id_pid_mapping",
-        "@score_baselibs//score/concurrency:atomic_indirector",
-        "@score_baselibs//score/concurrency:atomic_indirector_mock_binding",
-    ],
-)
-
-cc_unit_test(
     name = "skeleton_method_test",
     srcs = ["skeleton_method_test.cpp"],
     features = [
@@ -1134,6 +1085,7 @@ cc_unit_test(
         "//score/mw/com/impl:binding_type",
         "//score/mw/com/impl/bindings/lola/test:skeleton_test_resources",
         "//score/mw/com/impl/configuration/test:configuration_store",
+        "@score_baselibs//score/concurrency:notification",
         "@score_baselibs//score/language/futurecpp",
         "@score_baselibs//score/language/futurecpp:futurecpp_test_support",
         "@score_baselibs//score/memory:data_type_size_info",
@@ -1197,6 +1149,8 @@ cc_unit_test(
     srcs = ["proxy_event_get_new_samples_test.cpp"],
     deps = [
         ":proxy",
+        "//score/mw/com/impl:field_tags",
+        "//score/mw/com/impl:proxy_field",
         "//score/mw/com/impl:sample_reference_tracker",
         "//score/mw/com/impl/bindings/lola/test:proxy_event_fixture",
         "//score/mw/com/impl/bindings/lola/test:proxy_event_test_resources",
@@ -1241,7 +1195,6 @@ cc_unit_test(
         "//score/memory/shared:shared_memory_resource_heap_allocator_mock",
         "//score/mw/com/impl:runtime",
         "//score/mw/com/impl:runtime_mock",
-        "//score/mw/com/impl/bindings/lola/messaging:message_passing_service_mock",
         "//score/mw/com/impl/bindings/lola/test:transaction_log_test_resources",
         "//score/mw/com/impl/test:runtime_mock_guard",
     ],
@@ -1393,6 +1346,7 @@ cc_unit_test(
     deps = [
         ":linear_search_map",
         "//score/memory/shared:new_delete_delegate_resource",
+        "//score/memory/shared:polymorphic_offset_ptr_allocator",
         "@score_baselibs//score/mw/log",
     ],
 )

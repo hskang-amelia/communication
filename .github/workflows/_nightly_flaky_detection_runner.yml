@@ -55,13 +55,13 @@ on:
         type: number
         default: 1
     secrets:
-      UBUNTU_SNAPSHOT_MIRROR_URL:
-        required: false
       SCORE_QNX_LICENSE:
         required: false
       SCORE_QNX_USER:
         required: false
       SCORE_QNX_PASSWORD:
+        required: false
+      SCORE_BOT_QNX_PKG_PAT:
         required: false
     outputs:
       flaky_count:
@@ -122,7 +122,6 @@ jobs:
           disk-cache: ""
           cache-mode: disabled
           repository-cache: "true"
-          ubuntu-snapshot-mirror-url: ${{ secrets.UBUNTU_SNAPSHOT_MIRROR_URL }}
 
       - name: Setup QNX and QEMU environment
         if: inputs.use-qnx-environment
@@ -182,6 +181,7 @@ jobs:
         env:
           SCORE_QNX_USER: ${{ secrets.SCORE_QNX_USER }}
           SCORE_QNX_PASSWORD: ${{ secrets.SCORE_QNX_PASSWORD }}
+          SCORE_GITHUB_TOKEN: ${{ secrets.SCORE_BOT_QNX_PKG_PAT }}
         run: |
           set -o pipefail
 

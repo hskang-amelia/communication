@@ -31,7 +31,11 @@ fn crc32_autosar(data: &[u8]) -> u32 {
     for &byte in data {
         crc ^= byte as u32;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ reflect_poly() } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ reflect_poly()
+            } else {
+                crc >> 1
+            };
         }
     }
     crc ^ XOROUT
@@ -79,9 +83,8 @@ impl Profile4mHeader {
         buf.extend_from_slice(&self.length.to_be_bytes());
         buf.extend_from_slice(&self.counter.to_be_bytes());
         buf.extend_from_slice(&self.data_id.to_be_bytes());
-        let type_result_source: u32 = ((self.message_type as u32) << 30)
-            | ((self.message_result as u32) << 28)
-            | (self.source_id & 0x0FFF_FFFF);
+        let type_result_source: u32 =
+            ((self.message_type as u32) << 30) | ((self.message_result as u32) << 28) | (self.source_id & 0x0FFF_FFFF);
         buf.extend_from_slice(&type_result_source.to_be_bytes());
         buf.extend_from_slice(payload);
         buf
@@ -103,7 +106,7 @@ fn protect(data_id: u32, counter: u16, msg_type: MessageType, payload: &[u8]) ->
         data_id,
         message_type: msg_type,
         message_result: MessageResult::Ok, // fixed OK for requests, per the spec's own note
-        source_id: 0x1234567, // stand-in "this caller's id" for the prototype
+        source_id: 0x1234567,              // stand-in "this caller's id" for the prototype
     };
     let crc = crc32_autosar(&header.crc_input(payload));
 
@@ -141,8 +144,16 @@ fn check<'a>(frame: &'a [u8], expected_data_id: u32, last_counter: &mut Option<u
         length,
         counter,
         data_id,
-        message_type: if (type_result_source >> 30) & 0b11 == 0 { MessageType::Request } else { MessageType::Response },
-        message_result: if (type_result_source >> 28) & 0b11 == 0 { MessageResult::Ok } else { MessageResult::Error },
+        message_type: if (type_result_source >> 30) & 0b11 == 0 {
+            MessageType::Request
+        } else {
+            MessageType::Response
+        },
+        message_result: if (type_result_source >> 28) & 0b11 == 0 {
+            MessageResult::Ok
+        } else {
+            MessageResult::Error
+        },
         source_id: type_result_source & 0x0FFF_FFFF,
     };
     let computed_crc = crc32_autosar(&header.crc_input(payload));

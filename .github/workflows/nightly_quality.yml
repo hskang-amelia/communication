@@ -39,13 +39,13 @@ on:
   workflow_dispatch:
   workflow_call:
     secrets:
-      UBUNTU_SNAPSHOT_MIRROR_URL:
-        required: false
       SCORE_QNX_LICENSE:
         required: false
       SCORE_QNX_USER:
         required: false
       SCORE_QNX_PASSWORD:
+        required: false
+      SCORE_BOT_QNX_PKG_PAT:
         required: false
 
 permissions:
@@ -63,8 +63,6 @@ jobs:
     permissions:
       contents: read
       actions: write
-    secrets:
-      UBUNTU_SNAPSHOT_MIRROR_URL: ${{ secrets.UBUNTU_SNAPSHOT_MIRROR_URL }}
 
   # --------------------------------------------------------------------
   # Quality job 2: Linters
@@ -75,8 +73,6 @@ jobs:
       contents: read
       actions: write
       security-events: write
-    secrets:
-      UBUNTU_SNAPSHOT_MIRROR_URL: ${{ secrets.UBUNTU_SNAPSHOT_MIRROR_URL }}
 
   # --------------------------------------------------------------------
   # Quality job 3: CodeQL
@@ -90,10 +86,10 @@ jobs:
       actions: write
       security-events: write
     secrets:
-      UBUNTU_SNAPSHOT_MIRROR_URL: ${{ secrets.UBUNTU_SNAPSHOT_MIRROR_URL }}
       SCORE_QNX_LICENSE: ${{ secrets.SCORE_QNX_LICENSE }}
       SCORE_QNX_USER: ${{ secrets.SCORE_QNX_USER }}
       SCORE_QNX_PASSWORD: ${{ secrets.SCORE_QNX_PASSWORD }}
+      SCORE_BOT_QNX_PKG_PAT: ${{ secrets.SCORE_BOT_QNX_PKG_PAT }}
 
   # --------------------------------------------------------------------
   # Collect results, build the dashboard, upload artifact for docs.yml
@@ -115,7 +111,6 @@ jobs:
         uses: ./.github/actions/00_infrastructure/prepare_bazel_environment
         with:
           disk-cache: ""
-          ubuntu-snapshot-mirror-url: ${{ secrets.UBUNTU_SNAPSHOT_MIRROR_URL }}
 
       - name: Allow linux-sandbox
         id: setup

@@ -14,7 +14,9 @@
 # Architecture and Diagram Evidence
 
 Read when changing PlantUML, API scope, unit/component boundaries, or wiring.
-Scope: message-passing architectural design; tooling 3.0.2, inspected 2026-11-04.
+Scope: message-passing architectural design.
+Public API and sequence evidence: tooling 3.1.0, rechecked 2026-11-30.
+Other unit-design notes retain their separately dated evidence.
 
 ## Source Map
 
@@ -45,8 +47,11 @@ they do not introduce new C++ interfaces or a common server abstraction. See
 [the functionality map](functionality.md) for the actual source boundaries.
 
 The public view includes user-supplied callbacks as `<<callback>>` interfaces
-with `operator()` signatures. These represent callable type aliases, not new
-virtual classes. `IConnectionHandler` is a separate user-provided interface.
+with UML `Invoke` operations. These abstract the C++ callable type aliases'
+`operator()`, not new virtual classes. Parameters use `in`/`inout`; `Message`
+and `Result<T>` abstract spans and fallible results, with storage and ownership
+in notes. Constructor names are retained; destruction remains lifecycle behavior.
+`IConnectionHandler` is a separate user-provided interface.
 Keep required callback contracts distinct from library-provided operations.
 
 The OS is not currently a public architectural interface. Its build dependency
@@ -70,6 +75,92 @@ implementation or a placeholder unit design cannot establish implementation
 fidelity. Consult [QNX unit-analysis readiness](issues/tooling-qnx-unit-analysis.md)
 for platform-specific coverage.
 
+The [client-connection unit-design pilot](../../dependability/software_unit_design/client_connection.rst)
+provides a class view and activities for [connection establishment](../../dependability/software_unit_design/client_connection_connect_activity.puml)
+and [explicit stopping](../../dependability/software_unit_design/client_connection_stop_activity.puml).
+The [object-lifetime activity](../../dependability/software_unit_design/client_connection_object_lifetime_activity.puml)
+and the unit's operation/context inventory close the dynamic baseline's missing
+constructor/destructor, query, helper, and registered-continuation descriptions.
+This is descriptive coverage, not concurrency proof or release acceptance.
+The [client verification inventory](client-connection-verification.md) owns
+test history, focused case scopes and outstanding review limits.
+The unit now contains `ClientConnectionLifetime` and `ClientSendQueue` as helper
+classes, not additional Bazel units. The first owns admission and descriptor
+retirement; the second owns sequencing, fixed storage, and reply reservations.
+The queue shares the lifetime helper's private mutex, with fixed-capacity actor
+callables bridging transport and engine scheduling. A scoped operation supports
+future lifetime-only transactions without forcing queue sequencing; no native
+transaction option is implemented here.
+Helper activity bodies now live in `client_send_queue_*` and
+`client_connection_lifetime_*` views. Facade activities retain dispatch and
+result mapping, with caption links to the helper sections. The unit-page HTML
+contract covers all 21 views and their cross-procedure navigation.
+Both caller views reference [shared stop finalization](../../dependability/software_unit_design/client_connection_switch_to_stop_state_activity.puml)
+through caption links to a named unit-page target rather than duplicating
+cleanup; see [procedure navigation](issues/tooling-activity-procedure-navigation.md)
+before adding hyperlinks inside activity images. The
+[stop-transition ownership decision](decisions/2026-11-06-client-stop-transition-ownership.md)
+records the API/engine gate intent and caller-specific dispatch paths.
+The send API views cover [one-way admission](../../dependability/software_unit_design/client_connection_send_activity.puml),
+[callback requests](../../dependability/software_unit_design/client_connection_send_with_callback_activity.puml),
+and [blocking requests](../../dependability/software_unit_design/client_connection_send_wait_reply_activity.puml).
+Shared queue views cover [admission](../../dependability/software_unit_design/client_send_queue_try_queue_activity.puml),
+[arming](../../dependability/software_unit_design/client_send_queue_arm_activity.puml),
+and [dispatch](../../dependability/software_unit_design/client_send_queue_drain_activity.puml),
+with caption references from the API views. The
+[input-processing view](../../dependability/software_unit_design/client_connection_process_input_event_activity.puml)
+and [endpoint callbacks](../../dependability/software_unit_design/client_connection_endpoint_callbacks_activity.puml)
+cover reply/notify delivery, receive failures, ping, and disconnect dispatch.
+They link queue progress and shared finalization without duplicating either.
+Queue admission owns a guarded arming attempt; direct-error recovery
+releases only its own slot before requesting progress. The views reflect the
+[direct-error rearm resolution](issues/functionality-client-direct-error-rearm-precondition.md).
+The [reply/drain-marker guard](issues/functionality-client-reply-during-drain-marker.md)
+and [send retirement](issues/functionality-client-late-send-recovery.md)
+have focused common-client regressions. All transport and descriptor closure
+run outside the send mutex; registered send continuations fence closure and
+stopped publication. These guards do not qualify native QNX interruption or
+finite stopping latency.
+The [nested callback-lifetime question](issues/functionality-client-nested-stop-callback-lifetime.md)
+also remains separate from the supported stopped-callback destruction case.
+Four focused tests exercise competing stop requests, ready-callback stopping, and stopped-
+callback restart/destruction. They do not qualify stopping during establishment
+or all nested callback combinations. Its
+implementation input is `message_passing_client_connection`; engine unit inputs include
+their backend library and `message_passing_timed_command_queue`. The shared
+queue remains engine behavior, not a new SEooC unit. Library ownership is
+clearer while SEooC boundaries and names remain
+unchanged; see [the target map](build-and-test.md#implementation-versus-seooc-targets).
+Its unit wrapper explicitly uses development maturity; the DE's maturity does
+not propagate to units. See [the pilot's type-comparison findings](issues/tooling-client-connection-unit-design-types.md)
+before treating its successful build as zero-finding design acceptance.
+
+The [QNX dispatch engine unit design](../../dependability/software_unit_design/qnx_dispatch_engine.rst)
+adds selected ownership and resource-manager adapter class views, separate
+caller-side runner lifecycle and background-dispatch activities, native
+connection callbacks, client registration/removal and pulse dispatch,
+transport behavior, command/timer processing, and owner cleanup.
+`DispatchThreadRunner` and `TimedCommandQueue` remain implementation classes,
+not new architectural units. The [engine behavior guide](qnx-dispatch-engine.md)
+routes buffer-ownership, endpoint/pulse, native adapter and callback questions
+to owning code. The operation/context inventory covers both paths descriptively;
+the [engine verification inventory](qnx-dispatch-engine-verification.md) owns
+dated runs, test scopes and pending qualification.
+Native runtime evidence does not supply the missing QNX class/implementation comparison.
+The host wrapper consumes parser outputs but still selects no implementation.
+Use its render and manual HTML checks in [build and test](build-and-test.md);
+do not remove QNX analysis guards or infer acceptance from the wrapper exit code.
+
+The [QNX dispatch server unit design](../../dependability/software_unit_design/qnx_dispatch_server.rst)
+models the listener and nested connection within the existing unit. Its two
+ownership views and seven activities cover listening, native admission, current
+UserData routing, reply/notification production, native read retirement and
+connection destruction. Engine adapters are inherited references, not new server
+workers or duplicated adapter definitions; the factory stays a separate unit.
+The [server behavior guide](qnx-dispatch-server.md) and
+[verification inventory](qnx-dispatch-server-verification.md) keep implementation
+limits, test evidence and the pending QNX comparison outside the design artifacts.
+
 ## Integration Sequences and Limitations
 
 [The asynchronous integration pilot](../../dependability/software_architectural_design/client_server_async_integration.puml)
@@ -77,11 +168,18 @@ shows API-object lifelines and external application actors. It complements,
 rather than replaces, platform implementation sequences. Its `IPC:` messages
 are transport interactions, not invented C++ methods.
 
-[The validation proposals](../../dependability/software_architectural_design/sequence_validation_proposals.md)
-explain unsupported distinctions and reproduction. Do not merge two external
+[The validation research](integration-sequence-validation-research.md)
+records the 3.1.0 checks and remaining unsupported distinctions. The five
+implementation sequences now use unwrapped operation labels and separate
+operation alternatives; they pass strict validation without the integration
+pilot. The full target retains seven pilot findings for API-object lifelines
+and IPC calls. Do not merge two external
 actors under a reused alias, add them as implementation units, or bypass method
-checking to make a public interaction look validated. Historical finding counts
-need a new run before being used as a baseline.
+checking to make a public interaction look validated. Method-name validation
+does not check argument types or registration-to-callback bindings.
+The [tooling proposal](issues/tooling-api-object-sequence-validation.md)
+describes the instance/type identity problem, why renaming is insufficient,
+and proposed signal validation without weakening implementation checks.
 
 Sequences help human reasoning but do not prove callback scheduling, lifetime,
 or delivery. Their lifelines do not create a root-cause assessment link; the
@@ -92,10 +190,12 @@ causes, and assessments. See [safety analysis](safety-analysis.md).
 
 ```sh
 bazel build //score/message_passing/dependability/software_architectural_design:message_passing_architectural_design
+bazel build //score/message_passing/dependability/software_architectural_design:message_passing_architectural_design_render
 ```
 
 Run from repository root; read the fresh `validation.log` and distinguish new
 findings from known unsupported capabilities. Development maturity means a
-successful exit is not zero findings. Also render changed diagrams with real
-PlantUML; parser acceptance and renderer acceptance are independent checks.
+successful exit is not zero findings. The separate render target checks the
+public API and all six sequences with real PlantUML; parser acceptance and
+renderer acceptance are independent checks.
 See [tooling](tooling.md) and [build and test](build-and-test.md).

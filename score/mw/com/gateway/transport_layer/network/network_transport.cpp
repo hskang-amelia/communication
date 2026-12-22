@@ -316,10 +316,10 @@ bool NetworkTransport::AcceptsElement(const ElementRef& ref, std::string_view wh
     // GatewayCore only handles events; a field or method reference would hit an assertion there. Drop the frame
     // instead of letting a peer take the gateway down.
     unsupported_element_rejections_.fetch_add(1U);
-    score::mw::log::LogError(kLogContext) << "NetworkTransport: dropped" << what << "for" << std::string_view{ref.instance}
-                                          << "element" << std::string_view{ref.element}
-                                          << ": only events are supported (kind"
-                                          << static_cast<std::uint32_t>(ref.kind) << ")";
+    score::mw::log::LogError(kLogContext)
+        << "NetworkTransport: dropped" << what << "for" << std::string_view{ref.instance} << "element"
+        << std::string_view{ref.element} << ": only events are supported (kind" << static_cast<std::uint32_t>(ref.kind)
+        << ")";
     return false;
 }
 

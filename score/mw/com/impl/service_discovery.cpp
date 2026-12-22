@@ -235,9 +235,6 @@ void ServiceDiscovery::RemoveUnusedInstanceIdentifiers(
     last_used_iterator++;
     const auto unused_identifiers = std::make_pair(last_used_iterator, container_end);
 
-    // Suppress Autosar C++14 A8-5-3 states that "auto variables shall not be initialized using braced initialization".
-    // This is a false positive, we don't use auto here.
-    // coverity[autosar_cpp14_a8_5_3_violation : FALSE]
     const std::lock_guard lock_guard{container_mutex_};
     for (auto unused_identifier_it = unused_identifiers.first; unused_identifier_it != unused_identifiers.second;
          ++unused_identifier_it)
@@ -314,7 +311,7 @@ auto ServiceDiscovery::BindingSpecificStartFindService(FindServiceHandle search_
     return service_discovery_client.StartFindService(
         search_handle,
         [handler_weak_ptr](auto container, auto handle) {
-            if (auto handler_shared_ptr = handler_weak_ptr.lock())
+            if (auto handler_shared_ptr = handler_weak_ptr.lock(); handler_shared_ptr != nullptr)
             {
                 (*handler_shared_ptr)(std::move(container), handle);
             }
@@ -334,12 +331,6 @@ Result<ServiceHandleContainer<HandleType>> ServiceDiscovery::FindService(Instanc
     return find_service_result;
 }
 
-// Suppress "AUTOSAR C++14 A15-5-3" rule findings. This rule states: "The std::terminate() function shall not be called
-// implicitly". This is a false positive, std::terminate() is implicitly called from 'result.has_value()' in case the
-// result doesn't have a value but as we check before with 'has_value()' so no way for throwing std::bad_optional_access
-// which leds to std::terminate().
-// This suppression should be removed after fixing [Ticket-173043](broken_link_j/Ticket-173043)
-// coverity[autosar_cpp14_a15_5_3_violation : FALSE]
 Result<ServiceHandleContainer<HandleType>> ServiceDiscovery::FindService(InstanceSpecifier instance_specifier)
 {
     ServiceHandleContainer<HandleType> handles;

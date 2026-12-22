@@ -11,14 +11,52 @@
 # SPDX-License-Identifier: Apache-2.0
 # *******************************************************************************
 
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_python//sphinxdocs:sphinx_docs_library.bzl", "sphinx_docs_library")
 load(
     "@score_tooling//bazel/rules/rules_score:rules_score.bzl",
     "filter_execpath",
     "sphinx_module",
 )
+load("//bazel/rules:expand_template.bzl", "expand_template")
 load("//bazel/rules:generate_quality_links.bzl", "generate_quality_links")
 load("//docs/sphinx/utils:defs.bzl", "generate_api_rst")
+load("//score/someip/flags:flags.bzl", "if_someip_daemon_enabled")
+
+expand_template(
+    name = "index_rst",
+    out = "index.rst",
+    substitutions = select({
+        "//score/someip/flags:someip_daemon_enabled": {
+            "@SOMEIP_OVERVIEW@": """**SOME/IP** connects mw::com enabled applications to SOME/IP networks. A service discovery daemon
+handles SOME/IP-SD and a routing module maps SOME/IP event notifications
+onto LoLa services.""",
+            "@TABLE_WIDTHS@": "25 25 25 25",
+            "@SOMEIP_TABLE_HEADER@": "     - :doc:`SOME/IP <score/someip/doc/index>`",
+            "@SOMEIP_TABLE_BODY@": """     - SOME/IP service discovery and routing.
+       Bridges SOME/IP networks to LoLa.""",
+            "@SOMEIP_TOCTREE@": "   score/someip/doc/index",
+        },
+        "//conditions:default": {
+            "@SOMEIP_OVERVIEW@": "",
+            "@TABLE_WIDTHS@": "34 33 33",
+            "@SOMEIP_TABLE_HEADER@": "",
+            "@SOMEIP_TABLE_BODY@": "",
+            "@SOMEIP_TOCTREE@": "",
+        },
+    }),
+    template = "index.rst.in",
+)
+
+py_test(
+    name = "someip_documentation_test",
+    srcs = ["someip_documentation_test.py"],
+    args = ["$(rootpath :sphinx_doc)"] + select({
+        "//score/someip/flags:someip_daemon_enabled": ["enabled"],
+        "//conditions:default": ["disabled"],
+    }),
+    data = [":sphinx_doc"],
+)
 
 # Capture the Doxygen XML output for Breathe
 sphinx_docs_library(
@@ -69,16 +107,16 @@ sphinx_module(
     testonly = True,
     srcs =
         [
-            "index.rst",
             "lola.rst",
             "memory_shared.rst",
             "message_passing.rst",
             "quality_reports.rst",
             ":doxygen_xml",
             ":generate_api_rst",
+            ":index_rst",
             ":quality_links",
             ":static_assets",
-        ],
+        ] + if_someip_daemon_enabled(["someip.rst"]),
     docs_library_deps = [
         "//score/mw/com/dependability:mw_com_rst",
         "//score/message_passing/dependability:dependable_element_message_passing_rst",
@@ -86,7 +124,11 @@ sphinx_module(
         "//:contributing_md",
         "//score/mw/com:readme_md",
         "//score/mw/com/doc/tutorial:tutorial_rst",
-    ],
+        "//score/mw/com/gateway/transport_layer:transport_h_doc",
+    ] + if_someip_daemon_enabled([
+        "//score/someip/doc:someip_doc_rst",
+        "//score/someip/dependability:someip_rst",
+    ]),
     exec_compatible_with = ["@platforms//os:linux"],
     extra_opts = [
         "-Dbreathe_default_project=doxygen_build",
@@ -98,5 +140,6 @@ sphinx_module(
     ],
     index = "index.rst",
     target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//score/message_passing/dependability/software_unit_design:__pkg__"],
     deps = [],
 )

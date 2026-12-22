@@ -17,6 +17,7 @@
 #include <score/memory.hpp>
 #include <score/span.hpp>
 #include <score/vector.hpp>
+#include <array>
 
 #include "score/message_passing/i_shared_resource_engine.h"
 #include "score/message_passing/qnx_dispatch/dispatch_thread_runner.h"
@@ -101,7 +102,6 @@ class QnxDispatchEngine final : public ISharedResourceEngine
         ResourceManagerServer& operator=(const ResourceManagerServer&) = delete;
         ResourceManagerServer& operator=(ResourceManagerServer&&) = delete;
 
-        // coverity[autosar_cpp14_m7_3_1_violation] false-positive: class method (Ticket-234468)
         score::cpp::expected_blank<score::os::Error> Start(const QnxResourcePath& path) noexcept
         {
             return engine_->StartServer(*this, path);
@@ -166,12 +166,20 @@ class QnxDispatchEngine final : public ISharedResourceEngine
         virtual std::int32_t ProcessReadRequest(resmgr_context_t* const ctp) noexcept = 0;
     };
 
+    QnxDispatchEngine(EngineConfig config, OsResources os_resources) noexcept;
+    explicit QnxDispatchEngine(EngineConfig config = {}) noexcept
+        : QnxDispatchEngine(config.memory_resource, std::move(config))
+    {
+    }
     QnxDispatchEngine(score::cpp::pmr::memory_resource* memory_resource,
                       OsResources os_resources,
-                      LoggingCallback logger = GetCerrLogger()) noexcept;
+                      LoggingCallback logger = GetCerrLogger()) noexcept
+        : QnxDispatchEngine(EngineConfig{memory_resource, std::move(logger)}, std::move(os_resources))
+    {
+    }
     explicit QnxDispatchEngine(score::cpp::pmr::memory_resource* memory_resource,
                                LoggingCallback logger = GetCerrLogger()) noexcept
-        : QnxDispatchEngine(memory_resource, GetDefaultOsResources(memory_resource), std::move(logger))
+        : QnxDispatchEngine(EngineConfig{memory_resource, std::move(logger)})
     {
     }
     ~QnxDispatchEngine() noexcept override;
@@ -201,25 +209,23 @@ class QnxDispatchEngine final : public ISharedResourceEngine
     {
         return os_resources_;
     }
+    const OsResources&& GetOsResources() && noexcept = delete;
     const LoggingCallback& GetLogger() & noexcept override
     {
         return logger_;
     }
+    const LoggingCallback&& GetLogger() && noexcept = delete;
 
     using FinalizeOwnerCallback = score::cpp::callback<void() /* noexcept */>;
 
-    // coverity[autosar_cpp14_m7_3_1_violation] false-positive: class method (Ticket-234468)
     score::cpp::expected<std::int32_t, score::os::Error> TryOpenClientConnection(
         std::string_view identifier) noexcept override;
 
     void CloseClientConnection(std::int32_t client_fd) noexcept override;
 
-    // coverity[autosar_cpp14_m7_3_1_violation] false-positive: class method (Ticket-234468)
     void RegisterPosixEndpoint(PosixEndpointEntry& endpoint) noexcept override;
-    // coverity[autosar_cpp14_m7_3_1_violation] false-positive: class method (Ticket-234468)
     void UnregisterPosixEndpoint(PosixEndpointEntry& endpoint) noexcept override;
 
-    // coverity[autosar_cpp14_m7_3_1_violation] false-positive: class method (Ticket-234468)
     void EnqueueCommand(CommandQueueEntry& entry,
                         const TimePoint until,
                         CommandCallback callback,
@@ -228,12 +234,10 @@ class QnxDispatchEngine final : public ISharedResourceEngine
     // this call is blocking
     void CleanUpOwner(const void* const owner) noexcept override;
 
-    // coverity[autosar_cpp14_m7_3_1_violation] false-positive: class method (Ticket-234468)
     score::cpp::expected_blank<score::os::Error> SendProtocolMessage(
         const std::int32_t fd,
         std::uint8_t code,
         const score::cpp::span<const std::uint8_t> message) noexcept override;
-    // coverity[autosar_cpp14_m7_3_1_violation] false-positive: class method (Ticket-234468)
     score::cpp::expected<score::cpp::span<const std::uint8_t>, score::os::Error> ReceiveProtocolMessage(
         const std::int32_t fd,
         std::uint8_t& code) noexcept override;
@@ -254,6 +258,12 @@ class QnxDispatchEngine final : public ISharedResourceEngine
     constexpr static std::int32_t kSelectPulseCode = kTimerPulseCode + 1;
 
   private:
+    // Takes the memory resource separately, so that it is read before the config is moved from.
+    QnxDispatchEngine(score::cpp::pmr::memory_resource* memory_resource, EngineConfig&& config) noexcept
+        : QnxDispatchEngine(std::move(config), GetDefaultOsResources(memory_resource))
+    {
+    }
+
     enum class PulseEvent : std::int32_t
     {
         QUIT,
@@ -266,16 +276,23 @@ class QnxDispatchEngine final : public ISharedResourceEngine
     void WakeUpTimerQueue() noexcept;
     void ProcessCleanup(const void* const owner) noexcept;
 
-    static int TimerPulseCallback(message_context_t* ctp, int code, unsigned flags, void* handle) noexcept;
-    static int SelectPulseCallback(message_context_t* ctp, int code, unsigned flags, void* handle) noexcept;
-    static int CoidDeathPulseCallback(message_context_t* ctp, int code, unsigned flags, void* handle) noexcept;
+    static std::int32_t TimerPulseCallback(message_context_t* ctp,
+                                           std::int32_t code,
+                                           std::uint32_t flags,
+                                           void* handle) noexcept;
+    static std::int32_t SelectPulseCallback(message_context_t* ctp,
+                                            std::int32_t code,
+                                            std::uint32_t flags,
+                                            void* handle) noexcept;
+    static std::int32_t CoidDeathPulseCallback(message_context_t* ctp,
+                                               std::int32_t code,
+                                               std::uint32_t flags,
+                                               void* handle) noexcept;
 
-    // coverity[autosar_cpp14_m7_3_1_violation] false-positive: class method (Ticket-234468)
     void UnselectEndpoint(PosixEndpointEntry& endpoint) noexcept;
     void ProcessTimerQueue() noexcept;
 
     void SetupResourceManagerCallbacks() noexcept;
-    // coverity[autosar_cpp14_m7_3_1_violation] false-positive: class method (Ticket-234468)
     score::cpp::expected_blank<score::os::Error> StartServer(ResourceManagerServer& server,
                                                              const QnxResourcePath& path) noexcept;
     void StopServer(ResourceManagerServer& server) noexcept;
@@ -321,16 +338,25 @@ class QnxDispatchEngine final : public ISharedResourceEngine
     score::cpp::pmr::memory_resource* const memory_resource_;
     OsResources os_resources_;
     LoggingCallback logger_;
+    const std::uint32_t max_message_size_;
 
     detail::DispatchThreadRunner server_runner_;
     detail::DispatchThreadRunner client_runner_;
 
     std::condition_variable cleanup_ready_condition_;
 
+    struct RegisteredEvent
+    {
+        // event as returned by MsgRegisterEvent(); MsgUnregisterEvent() needs this exact (handle-carrying) copy
+        sigevent event;
+        bool is_registered;
+    };
+
     struct PollEndpoint
     {
         PosixEndpointEntry* endpoint;
         std::uint16_t nonce;  // incremented each time the endpoint slot is reused, to filter out stale events
+        std::array<RegisteredEvent, 2U> registered_events;  // "new data" and "ping" events
     };
 
     score::cpp::pmr::vector<PollEndpoint> poll_endpoints_;

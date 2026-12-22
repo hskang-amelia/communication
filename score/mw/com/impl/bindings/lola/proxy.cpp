@@ -164,6 +164,10 @@ OpenSharedMemory(const LolaServiceInstanceDeployment& instance_deployment,
         // no provider is accepted. Without strict, an absent allowedProvider means no restriction (nullopt).
         providers = std::make_optional(score::cpp::span<const uid_t>{});
     }
+    else
+    {
+        // No restriction on providers: providers stays std::nullopt.
+    }
 
     ShmPathBuilder shm_path_builder{lola_service_deployment.service_id_};
     const auto control_shm = shm_path_builder.GetControlChannelShmName(lola_service_instance_id.GetId(), quality_type);
@@ -197,30 +201,17 @@ ServiceDataControl& GetServiceDataControl(const memory::shared::ManagedMemoryRes
     return *service_data_control;
 }
 
-// Suppress "AUTOSAR C++14 A15-5-3" rule findings. This rule states: "The std::terminate() function shall not be called
-// implicitly". This is a false positive, all results which are accessed with '.value()' that could implicitly call
-// 'std::terminate()' (in case it doesn't have value) has a check in advance using '.has_value()', so no way for
-// throwing std::bad_optional_access which leds to std::terminate(). This suppression should be removed after fixing
-// [Ticket-173043](broken_link_j/Ticket-173043)
-// coverity[autosar_cpp14_a15_5_3_violation : FALSE]
-score::Result<void> ExecutePartialRestartLogic(const QualityType quality_type,
-                                               const SkeletonInstanceIdentifier skeleton_instance_identifier,
-                                               const memory::shared::ManagedMemoryResource& control,
-                                               const memory::shared::ManagedMemoryResource& data)
+score::Result<void> ExecutePartialRestartLogic(const SkeletonInstanceIdentifier skeleton_instance_identifier,
+                                               const memory::shared::ManagedMemoryResource& control)
 {
-    auto& service_data_storage = detail_proxy::GetServiceDataStorage(data);
-
     auto& lola_runtime = GetBindingRuntime<lola::IRuntime>(BindingType::kLoLa);
 
     // The transaction log is identified by the application's unique identifier, which is either the configured
     // 'applicationID' or the process UID as a fallback.
     const TransactionLogId transaction_log_id{lola_runtime.GetApplicationId()};
     auto& service_data_control = GetServiceDataControl(control);
-    TransactionLogRollbackExecutor transaction_log_rollback_executor{service_data_control,
-                                                                     skeleton_instance_identifier,
-                                                                     quality_type,
-                                                                     service_data_storage.GetSkeletonPid(),
-                                                                     transaction_log_id};
+    TransactionLogRollbackExecutor transaction_log_rollback_executor{
+        service_data_control, skeleton_instance_identifier, transaction_log_id};
     const auto rollback_result = transaction_log_rollback_executor.RollbackTransactionLogs();
     if (!rollback_result.has_value())
     {
@@ -372,12 +363,10 @@ std::unique_ptr<Proxy> Proxy::Create(const HandleType& handle)
         return nullptr;
     }
     const auto& control_ref = *shared_memory.first.get();
-    const auto& data_ref = *shared_memory.second.get();
 
     const SkeletonInstanceIdentifier skeleton_instance_identifier{lola_service_deployment.service_id_,
                                                                   lola_service_instance_id.GetId()};
-    const auto partial_restart_result =
-        ExecutePartialRestartLogic(quality_type, skeleton_instance_identifier, control_ref, data_ref);
+    const auto partial_restart_result = ExecutePartialRestartLogic(skeleton_instance_identifier, control_ref);
 
     if (!partial_restart_result.has_value())
     {
@@ -385,7 +374,8 @@ std::unique_ptr<Proxy> Proxy::Create(const HandleType& handle)
     }
 
     const auto proxy_instance_counter_result =
-        safe_atomics::TryAtomicAdd<ProxyInstanceIdentifier::ProxyInstanceCounter>(current_proxy_instance_counter_, 1U);
+        safe_atomics::TryAtomicAdd<ProxyInstanceIdentifier::ProxyInstanceCounter>(
+            current_proxy_instance_counter_, ProxyInstanceIdentifier::ProxyInstanceCounter{1U});
     if (!(proxy_instance_counter_result.has_value()))
     {
         score::mw::log::LogError("lola")
@@ -535,6 +525,10 @@ void Proxy::ServiceAvailabilityChangeHandler(const bool is_service_available)
             }
         }
     }
+    else
+    {
+        // Other states require no action on the ProxyMethods.
+    }
 }
 
 // Suppress "AUTOSAR C++14 A15-5-3" rule findings. This rule states: "The std::terminate() function shall not be called
@@ -551,7 +545,8 @@ ConsumerEventDataControlLocalView<> Proxy::GetConsumerEventDataControlLocalView(
     if (event_entry == service_data_control.event_controls_.end())
     {
         score::mw::log::LogFatal("lola") << __func__ << __LINE__
-                                         << "Unable to find control channel for given event instance. Terminating.";
+                                         << "Unable to find control channel for given event instance: " << element_fq_id
+                                         << " Terminating.";
         std::terminate();
     }
     // Suppress "AUTOSAR C++14 M7-5-1" rule: "A function shall not return a reference or a pointer to an automatic

@@ -154,7 +154,9 @@ unsafe extern "C" fn mw_com_impl_call_field_set_handler(ptr: *const FatPtr, valu
     // mw_com_impl_call_method_handler below.
     let callable: &mut FieldSetHandlerCallback = unsafe { std::mem::transmute(*ptr) };
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callable(value))).is_err() {
-        log::error!("Panic caught in mw_com_impl_call_field_set_handler: aborting to prevent unwind across FFI boundary");
+        log::error!(
+            "Panic caught in mw_com_impl_call_field_set_handler: aborting to prevent unwind across FFI boundary"
+        );
         // Abort to prevent a Rust panic from unwinding across the C++ stack boundary.
         std::process::abort();
     }
@@ -524,10 +526,7 @@ unsafe extern "C" {
 
     /// Register a Rust closure as the handler for a skeleton method. See
     /// mw_com_impl_call_method_handler's doc comment above for the callback contract.
-    fn mw_com_skeleton_method_register_handler(
-        binding: *mut SkeletonMethodBinding,
-        handler: *const FatPtr,
-    ) -> bool;
+    fn mw_com_skeleton_method_register_handler(binding: *mut SkeletonMethodBinding, handler: *const FatPtr) -> bool;
 
     // --- Field subscription queries (registry_bridge_macro.cpp).
 
@@ -536,10 +535,7 @@ unsafe extern "C" {
 
     /// Query the number of new samples currently available to receive. Returns true and writes
     /// `*out_count` on success, false otherwise (leaving `*out_count` untouched).
-    fn mw_com_proxy_event_get_num_new_samples_available(
-        event_ptr: *mut ProxyEventBase,
-        out_count: *mut usize,
-    ) -> bool;
+    fn mw_com_proxy_event_get_num_new_samples_available(event_ptr: *mut ProxyEventBase, out_count: *mut usize) -> bool;
 
     // --- Field get/set/update FFI (registry_bridge_macro.cpp).
 
@@ -578,6 +574,8 @@ unsafe extern "C" {
         field_id: StringView,
         handler: *const FatPtr,
     ) -> bool;
+    ///This function just for validating the alignment of SamplePtr<T> in C++ and Rust are same.
+    fn mw_com_impl_sample_ptr_get_align() -> u32;
 }
 
 impl FFIBridge for LolaFFIBridge {
@@ -1063,11 +1061,11 @@ impl FFIBridge for LolaFFIBridge {
     ///
     /// # Returns
     /// Result containing a HandleContainer if the service was found, or an error if not found
-    fn find_service(&self, instance_specifier: InstanceSpecifier) -> Result<HandleContainer, ()> {
+    fn find_service(&self, instance_specifier: InstanceSpecifier) -> Result<HandleContainer, Error> {
         // SAFETY: instance_specifier.inner is a valid pointer.
         let container = unsafe { mw_com_impl_find_service(instance_specifier.as_native_mut()) };
         if container.is_null() {
-            Err(())
+            Err(Error::ServiceNotFound)
         } else {
             Ok(HandleContainer::new(container))
         }
@@ -1078,12 +1076,18 @@ impl FFIBridge for LolaFFIBridge {
     /// # Arguments
     /// * `manifest_location` - Optional path to the service instance manifest file
     fn initialize(&self, manifest_location: Option<&Path>) {
-        // Sanity-check that the Rust and C++ SamplePtr sizes agree.
+        // Sanity-check that the Rust and C++ SamplePtr sizes and alignments agree.
         let c_size = unsafe { mw_com_impl_sample_ptr_get_size() } as usize;
         assert_eq!(
             c_size,
             std::mem::size_of::<sample_ptr_rs::SamplePtr<u32>>(),
             "SamplePtr size mismatch between Rust and C++"
+        );
+        let c_align = unsafe { mw_com_impl_sample_ptr_get_align() } as usize;
+        assert_eq!(
+            c_align,
+            std::mem::align_of::<sample_ptr_rs::SamplePtr<u32>>(),
+            "SamplePtr alignment mismatch between Rust and C++"
         );
 
         let mut options = vec![CString::new("executable").unwrap()];
@@ -1131,10 +1135,12 @@ impl FFIBridge for LolaFFIBridge {
         let mut len: usize = 0;
         // SAFETY: binding is guaranteed to be valid per the caller's contract; data/len are valid
         // out-parameters on the stack of this call.
-        let ok = unsafe {
-            mw_com_proxy_method_get_in_args_buffer(binding, queue_position, &mut data, &mut len)
-        };
-        if ok { Some((data, len)) } else { None }
+        let ok = unsafe { mw_com_proxy_method_get_in_args_buffer(binding, queue_position, &mut data, &mut len) };
+        if ok {
+            Some((data, len))
+        } else {
+            None
+        }
     }
 
     unsafe fn proxy_method_get_return_value_buffer(
@@ -1146,10 +1152,12 @@ impl FFIBridge for LolaFFIBridge {
         let mut len: usize = 0;
         // SAFETY: binding is guaranteed to be valid per the caller's contract; data/len are valid
         // out-parameters on the stack of this call.
-        let ok = unsafe {
-            mw_com_proxy_method_get_return_value_buffer(binding, queue_position, &mut data, &mut len)
-        };
-        if ok { Some((data, len)) } else { None }
+        let ok = unsafe { mw_com_proxy_method_get_return_value_buffer(binding, queue_position, &mut data, &mut len) };
+        if ok {
+            Some((data, len))
+        } else {
+            None
+        }
     }
 
     unsafe fn proxy_method_do_call(&self, binding: *mut ProxyMethodBinding, queue_position: usize) -> bool {
@@ -1157,11 +1165,7 @@ impl FFIBridge for LolaFFIBridge {
         unsafe { mw_com_proxy_method_do_call(binding, queue_position) }
     }
 
-    unsafe fn skeleton_method_register_handler(
-        &self,
-        binding: *mut SkeletonMethodBinding,
-        handler: &FatPtr,
-    ) -> bool {
+    unsafe fn skeleton_method_register_handler(&self, binding: *mut SkeletonMethodBinding, handler: &FatPtr) -> bool {
         // SAFETY: binding and handler are guaranteed to be valid per the caller's contract.
         unsafe { mw_com_skeleton_method_register_handler(binding, handler) }
     }
@@ -1178,7 +1182,11 @@ impl FFIBridge for LolaFFIBridge {
         // SAFETY: event_ptr is guaranteed to be valid per the caller's contract; count is a valid
         // out-parameter on the stack of this call.
         let ok = unsafe { mw_com_proxy_event_get_num_new_samples_available(event_ptr, &mut count) };
-        if ok { Some(count) } else { None }
+        if ok {
+            Some(count)
+        } else {
+            None
+        }
     }
 
     // --- Field get/set/update FFI.
@@ -1202,7 +1210,11 @@ impl FFIBridge for LolaFFIBridge {
                 &mut error,
             )
         };
-        if ok { Ok(()) } else { Err(error) }
+        if ok {
+            Ok(())
+        } else {
+            Err(error)
+        }
     }
 
     unsafe fn proxy_field_set(
@@ -1225,7 +1237,11 @@ impl FFIBridge for LolaFFIBridge {
                 &mut error,
             )
         };
-        if ok { Ok(()) } else { Err(error) }
+        if ok {
+            Ok(())
+        } else {
+            Err(error)
+        }
     }
 
     unsafe fn skeleton_field_update(

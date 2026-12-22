@@ -69,6 +69,10 @@ enum AsilLevel : ubyte {
     B
 }
 
+enum E2EProfile : ubyte {
+    P04
+}
+
 // The `file_permissions_on_empty` symbol maps to the JSON enum value
 // "file-permissions-on-empty" (the tooling restores hyphens automatically).
 enum PermissionChecks : ubyte {
@@ -103,6 +107,24 @@ table ServiceVersion {
 // Service types
 // ---------------------------------------------------------------------------
 
+/// @title: POC E2E Event Configuration
+/// Binding-specific POC configuration for a protected LoLa event.
+table E2EEventConfig {
+    /// @title: E2E Profile
+    /// @required
+    profile: E2EProfile = null;
+    /// @title: E2E Data Id
+    /// @min: 0
+    /// @max: 4294967295
+    /// @required
+    dataId: uint = null;
+    /// @title: E2E Max Delta Counter
+    /// @min: 0
+    /// @max: 255
+    /// @required
+    maxDeltaCounter: ubyte = null;
+}
+
 /// @title: Service Event
 /// Binding specific event configuration
 table ServiceTypeEvent {
@@ -114,6 +136,9 @@ table ServiceTypeEvent {
     /// @required
     /// Binding technology specific event id. LoLa supports 16 bit values. The value needs to be unique across all events/fields/methods within the same binding, in case it is a SHM/LoLa binding.
     eventId: uint = null;
+    /// @title: E2E Configuration
+    /// Optional POC E2E protection configuration of this event.
+    e2e: E2EEventConfig;
 }
 
 /// @title: Service Field
@@ -194,9 +219,6 @@ table InstanceEvent {
     /// @required
     /// Mandatory Short name of the event within the serviceType (not FQN)
     eventName: string;
-    /// @title: Maximum samples
-    /// DEPRECATED! Use <numberOfSampleSlots> instead. Mandatory LoLa specific provider/skeleton side setting, how many sample slots shall be allocated. Value needs to be between 1 and 65535!
-    maxSamples: uint = null;
     /// @title: Number of sample slots
     /// @min: 1
     /// @max: 65535
@@ -207,7 +229,7 @@ table InstanceEvent {
     maxSubscribers: uint = null;
     /// @title: Enforce maximum samples
     /// @default: true
-    /// Optional flag, which describes, whether the value configured in <maxSamples> is enforced by the implementation during event-subscribe calls. Default value is TRUE. I.e. <maxSamples> is enforced, so that any subscribe call with its given maxSampleCount, which would overflow <maxSamples>, will be rejected.
+    /// Optional flag, which describes, whether the value configured in <numberOfSampleSlots> is enforced by the implementation during event-subscribe calls. Default value is TRUE. I.e. <numberOfSampleSlots> is enforced, so that any subscribe call with its given maxSampleCount, which would overflow <numberOfSampleSlots>, will be rejected.
     enforceMaxSamples: bool = true;
     /// @title: IPC tracing slots
     /// @default: 0
@@ -233,7 +255,7 @@ table InstanceField {
     /// Mandatory LoLa specific provider/skeleton side setting, how many subscribers shall be supported at max. For a field with Notifier disabled, this value is ignored.
     maxSubscribers: uint = null;
     /// @title: Enforce maximum samples
-    /// Optional flag, which describes, whether the value configured in <numberOfSampleSlots> (or deprecated <maxSamples>) is enforced by the implementation during field-subscribe calls. Default value is TRUE. I.e. <numberOfSampleSlots> is enforced, so that any subscribe call with its given maxSampleCount, which would overflow <numberOfSampleSlots>, will be rejected.
+    /// Optional flag, which describes, whether the value configured in <numberOfSampleSlots> is enforced by the implementation during field-subscribe calls. Default value is TRUE. I.e. <numberOfSampleSlots> is enforced, so that any subscribe call with its given maxSampleCount, which would overflow <numberOfSampleSlots>, will be rejected.
     enforceMaxSamples: bool = true;
     /// @title: IPC tracing slots
     /// @default: 0

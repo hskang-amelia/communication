@@ -12,12 +12,12 @@
  ********************************************************************************/
 
 // TODOs:
-// 1.Get and Set methods for field it is enabled based on tag, do we want to keep same kind of mechanism
-// or by default we will enable for user,
-// -> we can keep it default enable as of now,
-// and later we can add tag based mechanism if required because Interface side we need to check how we can do this
-// 2. We are offering get method after subscrption async but before subscription it is sync,
-// It is because subscribe API take the consumer instance by value and if we offer async get method then it will create issue with subscription.
+// 1. Get and Set for a field are currently enabled based on the capability tag
+// (`WithGetter` / `WithSetter`). Whether they should be enabled by default is still open.
+// We keep the tag based mechanism as of now and can revisit it later if required.
+// 2. `subscribe` takes the consumer field by value, so the generated `get_{name}()` and
+// `set_{name}()` wrappers (which borrow the whole consumer) cannot be used after a field has
+// been moved by `subscribe`. See "TODOs and Improvements" in design_document_field.md.
 
 // Note: We are using the event related trait as a base trait for where ever we have same common
 // APIs or functionality, as of now there are derived from concept crate but
@@ -55,9 +55,7 @@ pub trait FieldSubscriber<T: CommData + Debug, R: Runtime + ?Sized>:
 /// In addition to the base subscription APIs, a field subscription exposes:
 /// - `get_num_new_samples_available()` — how many fresh samples are ready to receive.
 /// - `get_free_sample_count()` — remaining capacity in the subscription buffer.
-pub trait FieldSubscription<T: CommData + Debug, R: Runtime + ?Sized>:
-    concept::Subscription<T, R>
-{
+pub trait FieldSubscription<T: CommData + Debug, R: Runtime + ?Sized>: concept::Subscription<T, R> {
     /// Returns the number of new samples a call to `try_receive` (given that
     /// `max_num_samples` does not restrict it) would currently provide.
     fn get_num_new_samples_available(&self) -> Result<usize>;
@@ -95,25 +93,31 @@ pub trait FieldPublisher<T: CommData + Debug, R: Runtime + ?Sized> {
     ///
     /// This registration is infallible (like `MethodHandler::register_handler`).
     ///
-    /// # Parameters
-    /// * `callback` - Receives the proposed value and returns the value to accept.
-    fn register_set_handler(&self, callback: impl Fn(T) -> T + Send + 'static);
-
-    /// Register a callback invoked by the middleware whenever a consumer calls the field getter.
-    /// The callback returns the value that will be delivered back to the consumer.
+    /// The callback returns a `Future` that resolves to the value to accept. The application chooses
+    /// the executor that polls it. The future must not borrow from the callback argument.
     ///
-    /// Optional: without it, the getter is answered with the latest value set through `update()`
-    /// or an accepted set call. This matches the C++ `SkeletonField` (which registers that default
-    /// itself) and AUTOSAR ara::com, where registering a get handler is "fully optional" and an
-    /// exotic use case: a custom getter's value is not synchronized with what subscribers receive.
-    /// Runtimes may not support a custom get handler at all; the LoLa runtime does not, and logs
-    /// instead of installing it.
+    /// # Parameters
+    /// * `callback` - Receives the proposed value and returns a future of the value to accept.
+    fn register_set_handler<F, Fut>(&self, callback: F)
+    where
+        F: Fn(T) -> Fut + Send + Sync + 'static,
+        Fut: core::future::Future<Output = T> + Send + 'static;
+
+    /// Optionally register a callback invoked by the middleware whenever a consumer calls the field
+    /// getter. The callback returns the value that will be delivered back to the consumer.
+    ///
+    /// This registration is optional. If it is not called, a get request is answered with the latest
+    /// value, as in the C++ implementation where the default get handler is registered automatically
+    /// by the framework. A custom callback can return a different value than the one delivered to
+    /// subscribers via `update()`, so use it only if that is intended.
+    /// Runtimes may not support a custom get handler at all; the LoLa runtime does not (C++
+    /// `SkeletonField` keeps `RegisterGetHandler()` private) and logs instead of installing it.
     ///
     /// This registration is infallible (like `MethodHandler::register_handler`).
     ///
     /// # Parameters
     /// * `callback` - The callback function; must return the current field value.
-    fn register_get_handler(&self, callback: impl Fn() -> T + Send + 'static);
+    fn register_get_handler(&self, callback: impl Fn() -> T + Send + Sync + 'static);
 }
 
 /// FieldSampleMut trait is used to update the value of the field sample for zero-copy API.

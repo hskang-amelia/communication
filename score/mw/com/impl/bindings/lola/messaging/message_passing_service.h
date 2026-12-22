@@ -119,17 +119,11 @@ class MessagePassingService final : public IMessagePassingService
 
     /// \brief Register a handler on Skeleton side which will be called when CallMethod is called by a Proxy.
     /// \details see IMessagePassingService::RegisterMethodCallHandler
-    Result<MethodSubscriptionRegistrationGuard> RegisterMethodCallHandler(
+    Result<MethodCallRegistrationGuard> RegisterMethodCallHandler(
         const QualityType asil_level,
         ProxyMethodInstanceIdentifier proxy_method_instance_identifier,
         MethodCallHandler method_call_callback,
         uid_t allowed_proxy_uid) override;
-
-    /// \brief Notifies target node about outdated_node_id being an old/outdated node id, not being used anymore.
-    /// \details see IMessagePassingService::NotifyOutdatedNodeId
-    void NotifyOutdatedNodeId(const QualityType asil_level,
-                              const pid_t outdated_node_id,
-                              const pid_t target_node_id) noexcept override;
 
     /// \brief Registers a callback for event notification existence changes.
     /// \details See IMessagePassingService::RegisterEventNotificationExistenceChangedCallback for detailed
@@ -186,12 +180,16 @@ class MessagePassingService final : public IMessagePassingService
 
     ClientFactory client_factory_;
 
+    /// \note Must be declared before local_event_thread_pool_, which has to be destroyed first.
+    std::unique_ptr<IMessagePassingServiceInstance> qm_;
+    std::unique_ptr<IMessagePassingServiceInstance> asil_b_;
+
     /// \brief thread pool for processing local event update notification.
     /// \detail local update notification leads to a user provided receive handler callout, whose
     ///         runtime is unknown, so we decouple with worker threads.
+    /// \note Declared after the instances so that it is destroyed (and its workers joined) before them, as tasks
+    ///       posted by the instances access the instances.
     score::concurrency::ThreadPool local_event_thread_pool_;
-    std::unique_ptr<IMessagePassingServiceInstance> qm_;
-    std::unique_ptr<IMessagePassingServiceInstance> asil_b_;
 
     IMessagePassingServiceInstance& GetMessagePassingServiceInstance(const QualityType asil_level) const;
 

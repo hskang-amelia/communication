@@ -1,0 +1,45 @@
+/********************************************************************************
+ * Copyright (c) 2026 Contributors to the Eclipse Foundation
+ *
+ * See the NOTICE file(s) distributed with this work for additional
+ * information regarding copyright ownership.
+ *
+ * This program and the accompanying materials are made available under the
+ * terms of the Apache License Version 2.0 which is available at
+ * https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ ********************************************************************************/
+package SomeipSdDaemon
+
+import ScoreReq
+import Communication
+
+ScoreReq.FeatReq FEAT_SdDaemonService {
+    description = "The platform shall provide a component for service discovery."
+    safety = ScoreReq.Asil.QM
+    derived_from = [ Communication.ASR_ExternalCommunicationSomeip@1 ]
+    version = 1
+}
+
+ScoreReq.FeatReq FEAT_SdLocalClientInterface {
+    description = "The platform shall provide local applications an interface to request, offer and subscribe SOME/IP service instances via SOME/IP service discovery."
+    safety = ScoreReq.Asil.QM
+    derived_from = [ Communication.ASR_ExternalCommunicationSomeip@1 ]
+    version = 1
+}
+
+ScoreReq.FeatReq FEAT_SdRemoteDiscovery {
+    description = "The platform shall find remote SOME/IP service instances and announce local SOME/IP service instances with SOME/IP-SD on the configured network."
+    safety = ScoreReq.Asil.QM
+    derived_from = [ Communication.ASR_ExternalCommunicationSomeip@1 ]
+    version = 1
+}
+
+ScoreReq.FeatReq FEAT_SdRoutingControl {
+    description = "The platform shall configure the forwarding of SOME/IP event notifications according to the offers and subscriptions negotiated by SOME/IP service discovery."
+    safety = ScoreReq.Asil.QM
+    derived_from = [ Communication.ASR_ExternalCommunicationSomeip@1 ]
+    note = "The SD daemon negotiates offers and subscriptions; the routing module forwards the notifications."
+    version = 1
+}

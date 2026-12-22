@@ -27,6 +27,7 @@ namespace score::mw::com::gateway
 {
 
 /// \brief Abstract base class for gateway transport layer implementations.
+// [gateway-transport-interface-start]
 class Transport
 {
   public:
@@ -133,6 +134,7 @@ class Transport
                                                   std::string element_name,
                                                   score::cpp::span<const std::uint8_t> sample_data);
 };
+// [gateway-transport-interface-end]
 
 }  // namespace score::mw::com::gateway
 

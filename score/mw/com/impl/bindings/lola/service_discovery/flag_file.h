@@ -1,5 +1,5 @@
 /********************************************************************************
- * Copyright (c) 2025 Contributors to the Eclipse Foundation
+ * Copyright (c) 2025, 2026 Contributors to the Eclipse Foundation
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information regarding copyright ownership.
@@ -20,6 +20,7 @@
 
 #include <chrono>
 #include <string_view>
+#include <vector>
 
 namespace score::mw::com::impl::lola
 {
@@ -38,7 +39,7 @@ class FlagFile
   public:
     using Disambiguator = std::uint64_t;
 
-    ~FlagFile() noexcept(false);
+    ~FlagFile() noexcept;
 
     /// \brief Creates a flag file for the provided InstanceIdentifier which is read/writable by the creating user and
     /// only readable by everyone else.
@@ -61,23 +62,29 @@ class FlagFile
     /// Instance ID.
     static auto Exists(const EnrichedInstanceIdentifier& enriched_instance_identifier) -> bool;
 
+    /// Returns the regular flag files matching the instance and quality.
+    static auto GetMatchingPaths(const EnrichedInstanceIdentifier& enriched_instance_identifier)
+        -> std::vector<filesystem::Path>;
+
     /// \brief Creates each directory in the search path (found using GetSearchPathForIdentifier()) for an
     /// InstanceIdentifier in the filesystem.
+    ///
+    /// Completes permission setup on an existing search directory if a previous creator was interrupted.
+    /// The search directory must be read/write/searchable by everyone. If its permissions cannot be set, returns an
+    /// error; no process-wide umask changes are made.
     static auto CreateSearchPath(
         const EnrichedInstanceIdentifier& enriched_instance_identifier,
         const filesystem::Filesystem& filesystem = filesystem::FilesystemFactory{}.CreateInstance())
         -> score::Result<filesystem::Path>;
 
   private:
-    EnrichedInstanceIdentifier enriched_instance_identifier_;
-    Disambiguator offer_disambiguator_;
+    // Computed once in Make() so that the destructor doesn't need to evaluate throwing path-construction calls.
+    filesystem::Path flag_file_path_;
     bool is_offered_;
 
     filesystem::Filesystem filesystem_;
 
-    FlagFile(EnrichedInstanceIdentifier enriched_instance_identifier,
-             const Disambiguator offer_disambiguator,
-             filesystem::Filesystem filesystem);
+    FlagFile(filesystem::Path flag_file_path, filesystem::Filesystem filesystem);
 };
 
 }  // namespace score::mw::com::impl::lola

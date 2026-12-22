@@ -77,7 +77,7 @@ Requirements work has **two phases, in order** — do not jump straight to TRLC 
 
 Decide *what* the requirement says and *at which level* it belongs. This is an engineering
 decision governed by the definition of the requirements process in
-[`docs/user_guide/requirements.rst`](../../../bazel/rules/rules_score/docs/user_guide/requirements.rst)
+[Requirements guide](https://eclipse-score.github.io/tooling/latest/user_guide/requirements.html)
 (*Writing Good Requirements*). Refine **top-down**: `AssumedSystemReq` → `FeatReq` → `CompReq`.
 
 **Collaborate when the level or intent is unclear — do NOT silently invent a requirement.**
@@ -247,8 +247,7 @@ component-internal requirements with no feature-level parent.
 
 `AoU` captures a condition the integrating project must satisfy. It has no root-cause field:
 a `RootCauseAssessment` of the `safety_analysis` lists it, with its version, as a measure.
-The `assumptions_of_use` rule takes `.trlc` files, or `rst_to_trlc` targets converting `.rst` files
-carrying `aou_req` directives.
+The `assumptions_of_use` rule takes `.trlc` files.
 Pass the target as `safety_measures` to `safety_analysis`: that makes it an own AoU of the
 `dependable_element` (there is no AoU attribute on the element). Forwarding YAML
 entries name received AoUs with their version (`Package.Name@1`).
@@ -269,8 +268,7 @@ load(
 )
 ```
 
-Each requirement rule takes `name`, `srcs` (the `.trlc` files, or `rst_to_trlc` targets converting `.rst`
-sources; `ref_package` of `rst_to_trlc` names the package that `satisfies`/`derived_from` resolve in), and
+Each requirement rule takes `name`, `srcs` (the `.trlc` files), and
 `deps` (other requirement targets whose records are cross-referenced). All three share the same optional
 attributes: `spec` (defaults to the `ScoreReq` model — override only for a custom schema), `lobster_config`,
 and `image_srcs`.
@@ -302,9 +300,64 @@ component_requirements(
 )
 ```
 
-Every requirement target automatically generates a `<name>_test` target that runs
-`trlc --verify`. Because these rules emit `TrlcProviderInfo`, downstream targets can list them
-directly in `deps` without any intermediate `trlc_requirements` wrapper.
+Each TRLC requirement target runs `trlc --verify` and the version-pin check with
+`bazel test //pkg:<name>`. Set `maturity = "development"` to report version-pin findings as
+warnings; TRLC parse, resolution and model errors remain fatal. Maturity defaults to `"release"`
+and is independent of the `dependable_element` maturity. The ASIL-coverage check runs only in
+`dependable_element`.
+Targets are always `testonly`; the `testonly` argument is deprecated and ignored,
+with removal in 4.0.0. The `<name>_test` compatibility suite is deprecated and
+removed in 4.0.0; use `<name>`. Because these rules emit `TrlcProviderInfo`,
+downstream targets can list them directly in `deps`.
+A `$(locations)` expansion of the target yields its test executable, not its
+TRLC files, so `trlc_requirements_test` needs a `testonly` filegroup around it.
+
+### Requirements maintained in Sphinx-Needs (`*_spn`)
+
+When requirements are written in RST as Sphinx-Needs in this repository (score_docs_as_code),
+`assumed_system_requirements_spn`, `feature_requirements_spn` and `component_requirements_spn`
+read the `stkh_req`, `feat_req` and `comp_req` needs and feed them into
+`component`/`dependable_element` like their TRLC counterparts:
+
+```starlark
+assumed_system_requirements_spn(
+    name = "asr",
+    needs = ["//docs:needs_json"],  # tailored stkh_req of this repo
+)
+
+feature_requirements_spn(
+    name = "feature_requirements",
+    feat_id = "feat__my_feature",                # needs satisfied_by this feature
+    needs = ["//docs:needs_json"],
+    deps = [":asr"],                             # ASRs the feature requirements derive from
+)
+
+component_requirements_spn(
+    name = "component_requirements",
+    comp_id = "comp__my_component",
+    needs = ["//docs:needs_json"],
+)
+```
+
+- `needs` takes JSON files or tree artifacts containing `needs.json` (for score_docs_as_code,
+  use the public `//pkg:needs_json` target); `docs_bundles` takes public `docs()` or `docs_bundle` labels and selects
+  each bundle's own needs; `sphinx_modules` takes the generated `_needs` targets of
+  `sphinx_module` rules.
+- Declare referenced diagrams with `image_srcs`. Set `source_root` when Sphinx's source directory
+  differs from `docs`; it prefixes converted source locations.
+- Sphinx-Needs validates the needs; no TRLC checks run (no `_test` target, no ASIL coverage or
+  version-pin check in the `dependable_element`).
+- `derived_from` is traced (link filter `[version==N]` only): include the referenced ASR/feature
+  targets in the same element. `covers` is not traced.
+- Do not mix with TRLC: no `deps` on TRLC targets, not usable as `safety_measures`, no
+  cross-references either way. AoUs stay TRLC (`assumptions_of_use`).
+- Every converted `stkh_req` is an ASR the element must cover: `assumed_system_requirements_spn`
+  takes only the stakeholder requirements tailored to the repository; needs imported from other
+  projects (`is_external`) are skipped.
+- Selecting no need fails the build.
+
+`rst_to_trlc` remains as deprecated compatibility API and prints a warning; removal is planned for
+the next major release. Use `*_spn` macros for requirements authored in Sphinx-Needs.
 
 ### Requirement Allocation to Architecture
 
@@ -359,14 +412,14 @@ ScoreReq.CompReq COMP_003 {
 ## Validation
 
 ```bash
-# Type-check all requirement .trlc files (build)
+# Build all requirement .trlc inputs
 bazel build //docs/requirements/...
 
 # Run trlc --verify on every requirement target (test)
 bazel test //docs/requirements/...
 
 # A single target
-bazel test //docs/requirements:feature_requirements_test
+bazel test //docs/requirements:feature_requirements
 ```
 
 `trlc --verify` catches: syntax errors, type errors (wrong value type for a field), missing
@@ -410,5 +463,5 @@ trlc_requirements_ai_test(
 
 - [`score_requirements_model.rsl`](../../../bazel/rules/rules_score/trlc/config/score_requirements_model.rsl) — the `ScoreReq` schema (source of truth)
 - [`examples/seooc/`](../../../bazel/rules/rules_score/examples/seooc) — complete working example
-- [`docs/user_guide/requirements.rst`](../../../bazel/rules/rules_score/docs/user_guide/requirements.rst) — narrative guide
+- [Requirements guide](https://eclipse-score.github.io/tooling/latest/user_guide/requirements.html)
 - [TRLC](https://github.com/bmw-software-engineering/trlc) — language and tooling

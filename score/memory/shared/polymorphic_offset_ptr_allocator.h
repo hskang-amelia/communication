@@ -18,8 +18,9 @@
 
 #include "score/language/safecpp/safe_math/safe_math.h"
 
+#include <score/memory_resource.hpp>
+
 #include <cstdint>
-#include <cstdlib>
 #include <type_traits>
 
 namespace score::memory::shared
@@ -95,13 +96,8 @@ auto PolymorphicOffsetPtrAllocator<T>::allocate(size_type size) -> pointer
     }
     else
     {
-        // Suppress "AUTOSAR C++14 A18-5-1" rule finding: Functions malloc, calloc, realloc and free shall not be
-        // used.
-        // Rationale : malloc needed for custom allocator
-        // NOLINTBEGIN(cppcoreguidelines-no-malloc): malloc needed for custom allocator
-        // coverity[autosar_cpp14_a18_5_1_violation]
-        allocatedMemory = std::malloc(number_bytes_to_allocate);
-        // NOLINTEND(cppcoreguidelines-no-malloc): see above
+        // Without a memory resource proxy the allocator falls back to the process heap.
+        allocatedMemory = score::cpp::pmr::new_delete_resource()->allocate(number_bytes_to_allocate, alignof(T));
     }
 
     // Suppress "AUTOSAR C++14 M5-2-8" rule finding:  An object with integer type or pointer to void type shall not
@@ -115,9 +111,9 @@ template <typename T>
 // NOLINTNEXTLINE(performance-unnecessary-value-param): matches std Allocator requirements interface, see declaration
 void PolymorphicOffsetPtrAllocator<T>::deallocate(pointer p, size_type size)
 {
+    const auto number_bytes_to_deallocate = safe_math::Multiply(size, sizeof(T)).value();
     if (proxy_ != nullptr)
     {
-        const auto number_bytes_to_deallocate = safe_math::Multiply(size, sizeof(T)).value();
         // Suppress "AUTOSAR C++14 A5-3-2" finding rule. This rule states: "Null pointers shall not be
         // dereferenced.".
         // We check that proxy_ is not a nullptr in the previous line.
@@ -126,13 +122,8 @@ void PolymorphicOffsetPtrAllocator<T>::deallocate(pointer p, size_type size)
     }
     else
     {
-        // Suppress "AUTOSAR C++14 A18-5-1" rule finding: Functions malloc, calloc, realloc and free shall not be
-        // used.
-        // Rationale : needed for custom allocator
-        // NOLINTBEGIN(cppcoreguidelines-no-malloc): needed for custom allocator
-        // coverity[autosar_cpp14_a18_5_1_violation]
-        std::free(static_cast<void*>(&*p));
-        // NOLINTEND(cppcoreguidelines-no-malloc): see above
+        score::cpp::pmr::new_delete_resource()->deallocate(
+            static_cast<void*>(&*p), number_bytes_to_deallocate, alignof(T));
     }
 }
 

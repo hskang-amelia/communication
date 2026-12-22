@@ -59,7 +59,7 @@ pub struct WithNotifier;
 /// along with all necessary trait implementations.
 ///
 /// Supports Event-only interfaces (backward compatible) and mixed interfaces containing
-/// any combination of `Event<T>`, `Field<T>`, and `method_name(Args) -> Return` members
+/// any combination of `Event<T>`, `Field<T>`, and `method_name: Method(Args) -> Return` members
 /// in the same definition block.
 ///
 /// Automatically generates unique type names from the identifier of macro invocation.
@@ -78,12 +78,12 @@ pub struct WithNotifier;
 /// # Member types
 /// - `name: Event<T>` - event subscriber / publisher pair
 /// - `name: Field<T>` - field subscriber / publisher pair (with set-handler callback support)
-/// - `name(Args) -> Return` - method caller / handler pair (fn-like syntax)
+/// - `name: Method(Args) -> Return` - method caller / handler pair (symmetric with `Event<T>` and `Field<T>`)
 ///
 /// # Parameters
 /// - Keywords: `interface` followed by the interface identifier and a block of member definitions.
 /// - `$id`: Simple identifier used for type name generation (e.g., Vehicle, Engine)
-/// - Members can be any mix of `Event<T>`, `Field<T>`, and `name(Args) -> Return`
+/// - Members can be any mix of `Event<T>`, `Field<T>`, and `name: Method(Args) -> Return`
 ///
 /// # Example: Event-only with auto-generated ID
 /// ```ignore
@@ -146,9 +146,9 @@ pub struct WithNotifier;
 ///             // Field with only WithNotifier: consumer gets subscriber only
 ///             status: Field<Status, WithNotifier>,
 ///             // Method member
-///             update_left_tire_pressure(Tire) -> (),
+///             update_left_tire_pressure: Method(Tire) -> (),
 ///             // Get method
-///             get_tire_pressure() -> Tire,
+///             get_tire_pressure: Method() -> Tire,
 ///         }
 ///     );
 /// }
@@ -168,11 +168,11 @@ pub struct WithNotifier;
 ///   before `offer()` can be called:
 /// ```ignore
 /// producer.init()
-///     .update_tire_pressure(&initial_value)?
-///     .register_set_handler_tire_pressure(|v| { /* handle set */ })
-///     // .register_get_handler_speed(...) is optional: Get answers with the latest value by default
-///     .update_status(&initial_status)?
-///     .register_calibrate_handler(|tire: &Tire| tire.clone())
+///     .update_tire_pressure(initial_value)?
+///     .register_set_handler_tire_pressure(|v| async move { v })
+///     .register_get_handler_speed(|| Speed { value: 0 }) // optional
+///     .update_status(initial_status)?
+///     .register_calibrate_handler(|tire: &Tire| { let tire = tire.clone(); async move { tire } })
 ///     .offer()?;
 /// ```
 /// - `VehicleOfferedProducer<R>` contains `left_tire: Publisher<Tire>`
@@ -488,7 +488,9 @@ macro_rules! _interface_collect_members {
         ));
     };
 
-    // Method member (fn-like syntax): `name(Arg0, Arg1, ...) -> Ret ,?`
+    // Method member (Field/Event-symmetric syntax): `name: Method(Arg0, Arg1, ...) -> Ret ,?`
+    // This resembles `Fn` bounds and keeps method declarations visually consistent
+    // with `Event<T>` and `Field<T, ...>` members.
     (
         @id[$id:ident, $uid:expr]
         @ev[$($ev_name:ident : $ev_type:ty ,)*]
@@ -497,7 +499,7 @@ macro_rules! _interface_collect_members {
         @fi_g[$($fig_name:ident : $fig_type:ty ,)*]
         @fi_s[$($fis_name:ident : $fis_type:ty ,)*]
         @me[$($me_name:ident [$($me_arg_ty:ty),*] -> $me_ret:ty ,)*]
-        $name:ident ( $($arg_ty:ty),* ) -> $ret:ty
+        $name:ident : Method ( $($arg_ty:ty),* ) -> $ret:ty
         $(, $($rest:tt)*)?
     ) => {
         $crate::_interface_collect_members!(
@@ -530,14 +532,14 @@ macro_rules! _interface_collect_members {
             "Supported member types:\n",
             "  name: Event<T>                                           - event subscriber / publisher pair\n",
             "  name: Field<T, WithGetter + WithSetter + WithNotifier>   - field with capability tags\n",
-            "  name(Arg0, Arg1, ...) -> Ret                             - method caller / handler pair\n",
+            "  name: Method(Arg0, Arg1, ...) -> Ret                     - method caller / handler pair\n",
             "Note: Field<T> without tags is not allowed. Specify at least one of:\n",
             "  WithGetter, WithSetter, WithNotifier\n",
             "Example:\n",
             "  interface!(interface MyIface {\n",
             "      my_event: Event<MyData>,\n",
             "      my_field: Field<MyData, WithGetter + WithSetter + WithNotifier>,\n",
-            "      my_method(MyData) -> MyData,\n",
+            "      my_method: Method(MyData) -> MyData,\n",
             "  });"
         ));
     };
@@ -695,7 +697,7 @@ mod tests {
     ///             Id = "AbcInterface",
     ///             left_tire: Event<Tire>,
     ///             left_tire_field: Field<Tire, WithGetter + WithSetter + WithNotifier>,
-    ///             left_tire_method(Tire) -> Tire,
+    ///             left_tire_method: Method(Tire) -> Tire,
     ///         }
     ///     );
     /// }
@@ -709,7 +711,7 @@ mod tests {
     ///   `left_tire_method: MethodCaller<(Tire,), Tire>`,
     ///   and a convenience `left_tire_method(arg0: Tire)` method.
     /// - `VehicleProducer<R>` derives `TypeStateValidator` and requires the `.init()` chain:
-    ///   `producer.init().update_left_tire_field(&val)?.register_set_handler_left_tire_field(f).register_left_tire_method_handler(h).offer()?`
+    ///   `producer.init().update_left_tire_field(val)?.register_set_handler_left_tire_field(f).register_left_tire_method_handler(h).offer()?`
     /// - `VehicleOfferedProducer<R>` has `left_tire: Publisher<Tire>` (created lazily on offer),
     ///   `left_tire_field: FieldPublisher<Tire>`, plus the active method handler.
     #[cfg(doctest)]
@@ -751,7 +753,7 @@ mod tests {
     ///     impl CommData for Tire { const ID: &'static str = "Tire"; }
     ///     score_com::interface!(interface Vehicle { left_tire_field: Field<Tire, WithNotifier>, });
     ///     fn _check<R: score_com::Runtime + ?Sized>(p: VehicleProducer<R>) {
-    ///         let _ = p.init().register_set_handler_left_tire_field(|v: Tire| v);
+    ///         let _ = p.init().register_set_handler_left_tire_field(|v: Tire| async move { v });
     ///     }
     /// }
     /// ```
@@ -816,7 +818,7 @@ mod tests {
     ///     impl CommData for Tire { const ID: &'static str = "Tire"; }
     ///     score_com::interface!(interface Vehicle { left_tire_field: Field<Tire, WithGetter>, });
     ///     fn _check<R: score_com::Runtime + ?Sized>(p: VehicleProducer<R>) {
-    ///         let _ = p.init().register_set_handler_left_tire_field(|v: Tire| v);
+    ///         let _ = p.init().register_set_handler_left_tire_field(|v: Tire| async move { v });
     ///     }
     /// }
     /// ```
@@ -847,7 +849,7 @@ mod tests {
     ///     // Compile-time check `register_set_handler_*` exists for WithSetter fields.
     ///     #[allow(dead_code)]
     ///     fn _check_set_handler(p: VehicleProducer<LolaRuntime>) {
-    ///         let _ = p.init().register_set_handler_left_tire_field(|v: Tire| v);
+    ///         let _ = p.init().register_set_handler_left_tire_field(|v: Tire| async move { v });
     ///     }
     /// }
     /// ```
@@ -955,7 +957,7 @@ mod tests {
     ///     // Compile-time proof: both handler methods exist for WithGetter + WithSetter fields.
     ///     #[allow(dead_code)]
     ///     fn _assert_both_handlers(p: VehicleProducer<LolaRuntime>) {
-    ///         let v = p.init().register_set_handler_left_tire_field(|v: Tire| v);
+    ///         let v = p.init().register_set_handler_left_tire_field(|v: Tire| async move { v });
     ///         let _ = v.register_get_handler_left_tire_field(|| Tire { pressure: 0.0 });
     ///     }
     /// }
@@ -1398,320 +1400,136 @@ mod tests {
     /// Field definitions are not supported.
     #[cfg(doctest)]
     fn interface_producer_macro_with_Field() {}
-}
 
-// Only built by `score_com_concept-macros-unit-tests` (cfg set in BUILD). These tests need `score_com`,
-// which depends on `score_com_concept`, so they must not be part of the library's own test crate.
-#[cfg(all(test, standalone_macro_tests))]
-#[allow(dead_code)]
-#[allow(unused_imports)]
-mod validation_tests {
-    #[test]
-    fn test_interface_id_auto_generated() {
-        mod test_module {
-            use score_com::{CommData, ProviderInfo, Publisher, Reloc, Subscriber};
+    /// Type-state validator: the complete chain compiles. Every field is initialized, the set handler
+    /// of every `WithSetter` field is registered, every method handler is registered, the optional get
+    /// handler is skipped for one field and registered for the other, and `offer()` becomes available.
+    ///
+    /// ```
+    /// mod my_module {
+    ///     use score_com::{interface, CommData, Reloc, ProviderInfo, Subscriber, Publisher,
+    ///                     FieldPublisher, WithGetter, WithSetter, WithNotifier};
+    ///     #[derive(Debug, Reloc, Clone)]
+    ///     #[repr(C)]
+    ///     pub struct Tire { pub pressure: f32 }
+    ///     impl CommData for Tire { const ID: &'static str = "Tire"; }
+    ///     score_com::interface!(interface Vehicle {
+    ///         left_tire: Field<Tire, WithGetter + WithSetter + WithNotifier>,
+    ///         exhaust: Field<Tire, WithNotifier>,
+    ///         calibrate: Method(Tire) -> Tire,
+    ///     });
+    ///     fn _check<R: score_com::Runtime + ?Sized>(p: VehicleProducer<R>) {
+    ///         let _ = p
+    ///             .init()
+    ///             .update_left_tire(Tire { pressure: 1.0 })
+    ///             .and_then(|v| v.update_exhaust(Tire { pressure: 2.0 }))
+    ///             .map(|v| {
+    ///                 v.register_set_handler_left_tire(|t: Tire| async move { t })
+    ///                     .register_get_handler_left_tire(|| Tire { pressure: 1.0 })
+    ///                     .register_calibrate_handler(|t: &Tire| {
+    ///                         let t = t.clone();
+    ///                         async move { t }
+    ///                     })
+    ///                     .offer()
+    ///             });
+    ///     }
+    /// }
+    /// ```
+    #[cfg(doctest)]
+    fn type_state_validator_complete_chain_compiles() {}
 
-            #[derive(Debug, Reloc)]
-            #[repr(C)]
-            pub struct Tire {
-                pub pressure: f32,
-            }
-            impl CommData for Tire {
-                const ID: &'static str = "Tire";
-            }
+    /// Type-state validator: `offer()` is not available while a field has not been initialized
+    /// with `update_<field>()`.
+    ///
+    /// ```compile_fail
+    /// mod my_module {
+    ///     use score_com::{interface, CommData, Reloc, ProviderInfo, Subscriber, Publisher,
+    ///                     FieldPublisher, WithGetter, WithSetter, WithNotifier};
+    ///     #[derive(Debug, Reloc, Clone)]
+    ///     #[repr(C)]
+    ///     pub struct Tire { pub pressure: f32 }
+    ///     impl CommData for Tire { const ID: &'static str = "Tire"; }
+    ///     score_com::interface!(interface Vehicle {
+    ///         left_tire: Field<Tire, WithGetter + WithNotifier>,
+    ///     });
+    ///     fn _check<R: score_com::Runtime + ?Sized>(p: VehicleProducer<R>) {
+    ///         let _ = p.init().offer();
+    ///     }
+    /// }
+    /// ```
+    #[cfg(doctest)]
+    fn type_state_validator_offer_without_field_update() {}
 
-            score_com::interface!(
-                interface Vehicle {
-                    left_tire: Event<Tire>,
-                }
-            );
+    /// Type-state validator: `offer()` is not available while the set handler of a `WithSetter`
+    /// field has not been registered, even if the initial value was set.
+    ///
+    /// ```compile_fail
+    /// mod my_module {
+    ///     use score_com::{interface, CommData, Reloc, ProviderInfo, Subscriber, Publisher,
+    ///                     FieldPublisher, WithGetter, WithSetter, WithNotifier};
+    ///     #[derive(Debug, Reloc, Clone)]
+    ///     #[repr(C)]
+    ///     pub struct Tire { pub pressure: f32 }
+    ///     impl CommData for Tire { const ID: &'static str = "Tire"; }
+    ///     score_com::interface!(interface Vehicle {
+    ///         left_tire: Field<Tire, WithGetter + WithSetter>,
+    ///     });
+    ///     fn _check<R: score_com::Runtime + ?Sized>(p: VehicleProducer<R>) {
+    ///         let _ = p.init().update_left_tire(Tire { pressure: 1.0 }).map(|v| v.offer());
+    ///     }
+    /// }
+    /// ```
+    #[cfg(doctest)]
+    fn type_state_validator_offer_without_set_handler() {}
 
-            pub fn validate() {
-                // Referencing VehicleInterface by name is itself proof the type was generated;
-                // the compiler enforces the name at compile time.
-                let interface_id = <VehicleInterface as score_com::Interface>::INTERFACE_ID;
-                let expected_id = concat!(module_path!(), "::", "Vehicle");
-                assert_eq!(interface_id, expected_id, "Interface ID mismatch for VehicleInterface");
-            }
-        }
-        test_module::validate();
-    }
+    /// Type-state validator: `offer()` is not available while a method handler has not been
+    /// registered.
+    ///
+    /// ```compile_fail
+    /// mod my_module {
+    ///     use score_com::{interface, CommData, Reloc, ProviderInfo, Subscriber, Publisher,
+    ///                     FieldPublisher, WithGetter, WithSetter, WithNotifier};
+    ///     #[derive(Debug, Reloc, Clone)]
+    ///     #[repr(C)]
+    ///     pub struct Tire { pub pressure: f32 }
+    ///     impl CommData for Tire { const ID: &'static str = "Tire"; }
+    ///     score_com::interface!(interface Vehicle {
+    ///         left_tire: Field<Tire, WithGetter + WithNotifier>,
+    ///         calibrate: Method(Tire) -> Tire,
+    ///     });
+    ///     fn _check<R: score_com::Runtime + ?Sized>(p: VehicleProducer<R>) {
+    ///         let _ = p.init().update_left_tire(Tire { pressure: 1.0 }).map(|v| v.offer());
+    ///     }
+    /// }
+    /// ```
+    #[cfg(doctest)]
+    fn type_state_validator_offer_without_method_handler() {}
 
-    #[test]
-    fn test_consumer_type_generated() {
-        mod test_module {
-            use score_com::{
-                CommData, Consumer, LolaRuntimeImpl as LolaRuntime, ProviderInfo, Publisher, Reloc, Subscriber,
-            };
-
-            #[derive(Debug, Reloc, Clone)]
-            #[repr(C)]
-            pub struct Tire {
-                pub pressure: f32,
-            }
-            impl CommData for Tire {
-                const ID: &'static str = "Tire";
-            }
-
-            #[derive(Debug, Reloc, Clone)]
-            #[repr(C)]
-            pub struct Exhaust {
-                pub temp: f32,
-            }
-            impl CommData for Exhaust {
-                const ID: &'static str = "Exhaust";
-            }
-
-            score_com::interface!(
-                interface Vehicle {
-                    left_tire: Event<Tire>,
-                    exhaust: Event<Exhaust>,
-                }
-            );
-
-            pub fn validate() {
-                // Referencing VehicleConsumer<LolaRuntime> by name is proof the type was generated.
-                // The size check verifies that subscriber fields were generated.
-                assert!(
-                    std::mem::size_of::<VehicleConsumer<LolaRuntime>>() > 0,
-                    "VehicleConsumer should have subscriber fields"
-                );
-            }
-        }
-        test_module::validate();
-    }
-
-    #[test]
-    fn test_producer_type_generated() {
-        mod test_module {
-            use score_com::{
-                CommData, LolaRuntimeImpl as LolaRuntime, Producer, ProviderInfo, Publisher, Reloc, Subscriber,
-            };
-
-            #[derive(Debug, Reloc, Clone)]
-            #[repr(C)]
-            pub struct Tire {
-                pub pressure: f32,
-            }
-            impl CommData for Tire {
-                const ID: &'static str = "Tire";
-            }
-
-            score_com::interface!(
-                interface Engine {
-                    rpm: Event<Tire>,
-                }
-            );
-
-            pub fn validate() {
-                // Referencing EngineProducer<LolaRuntime> by name is proof the type was generated.
-                let _ = core::marker::PhantomData::<EngineProducer<LolaRuntime>>;
-            }
-        }
-        test_module::validate();
-    }
-
-    #[test]
-    fn test_offered_producer_type_generated() {
-        mod test_module {
-            use score_com::{
-                CommData, LolaRuntimeImpl as LolaRuntime, Producer, ProviderInfo, Publisher, Reloc, Subscriber,
-            };
-
-            #[derive(Debug, Reloc, Clone)]
-            #[repr(C)]
-            pub struct Tire {
-                pub pressure: f32,
-            }
-            impl CommData for Tire {
-                const ID: &'static str = "Tire";
-            }
-
-            score_com::interface!(
-                interface Transmission {
-                    gear: Event<Tire>,
-                }
-            );
-
-            pub fn validate() {
-                // Referencing TransmissionOfferedProducer<LolaRuntime> by name is proof the type
-                // was generated.
-                // The size check verifies that publisher fields were generated.
-                assert!(
-                    std::mem::size_of::<TransmissionOfferedProducer<LolaRuntime>>() > 0,
-                    "TransmissionOfferedProducer should have publisher fields"
-                );
-            }
-        }
-        test_module::validate();
-    }
-
-    #[test]
-    fn test_interface_with_custom_id_validation() {
-        mod test_module {
-            use score_com::{CommData, Interface, ProviderInfo, Publisher, Reloc, Subscriber};
-
-            #[derive(Debug, Reloc, Clone)]
-            #[repr(C)]
-            pub struct Tire {
-                pub pressure: f32,
-            }
-            impl CommData for Tire {
-                const ID: &'static str = "Tire";
-            }
-
-            score_com::interface!(
-                interface Battery, {
-                    Id = "com.example.Battery",
-                    voltage: Event<Tire>,
-                }
-            );
-
-            pub fn validate() {
-                // Referencing BatteryInterface by name is proof the type was generated with the
-                // correct naming convention; the custom ID is a meaningful runtime assertion.
-                let interface_id = <BatteryInterface as Interface>::INTERFACE_ID;
-                assert_eq!(
-                    interface_id, "com.example.Battery",
-                    "Custom interface ID should match provided UID"
-                );
-            }
-        }
-        test_module::validate();
-    }
-
-    #[test]
-    fn test_interface_with_multiple_events_validation() {
-        mod test_module {
-            use score_com::{
-                CommData, Interface, LolaRuntimeImpl as LolaRuntime, ProviderInfo, Publisher, Reloc, Subscriber,
-            };
-
-            #[derive(Debug, Reloc, Clone)]
-            #[repr(C)]
-            pub struct Event1Data {
-                pub value: i32,
-            }
-            impl CommData for Event1Data {
-                const ID: &'static str = "Event1Data";
-            }
-
-            #[derive(Debug, Reloc, Clone)]
-            #[repr(C)]
-            pub struct Event2Data {
-                pub value: f64,
-            }
-            impl CommData for Event2Data {
-                const ID: &'static str = "Event2Data";
-            }
-
-            #[derive(Debug, Reloc, Clone)]
-            #[repr(C)]
-            pub struct Event3Data {
-                pub value: bool,
-            }
-            impl CommData for Event3Data {
-                const ID: &'static str = "Event3Data";
-            }
-
-            score_com::interface!(
-                interface MultiEvent {
-                    event_one: Event<Event1Data>,
-                    event_two: Event<Event2Data>,
-                    event_three: Event<Event3Data>,
-                }
-            );
-
-            pub fn validate() {
-                // ID assertion is meaningful at runtime.
-                let interface_id = <MultiEventInterface as Interface>::INTERFACE_ID;
-                assert_eq!(
-                    interface_id,
-                    concat!(module_path!(), "::", "MultiEvent"),
-                    "Interface ID should be auto-generated from module path and interface name"
-                );
-
-                // Referencing Consumer, Producer, and OfferedProducer by name proves all four
-                // types were generated, the compiler enforces the names at compile time.
-                let _ = core::marker::PhantomData::<MultiEventConsumer<LolaRuntime>>;
-                let _ = core::marker::PhantomData::<MultiEventProducer<LolaRuntime>>;
-                let _ = core::marker::PhantomData::<MultiEventOfferedProducer<LolaRuntime>>;
-            }
-        }
-        test_module::validate();
-    }
-
-    #[test]
-    fn test_interface_type_consistency_across_traits() {
-        mod test_module {
-            use score_com::{
-                CommData, Interface, LolaRuntimeImpl as LolaRuntime, ProviderInfo, Publisher, Reloc, Subscriber,
-            };
-
-            #[derive(Debug, Reloc, Clone)]
-            #[repr(C)]
-            pub struct Tire {
-                pub pressure: f32,
-            }
-            impl CommData for Tire {
-                const ID: &'static str = "Tire";
-            }
-
-            score_com::interface!(
-                interface Suspension {
-                    travel: Event<Tire>,
-                }
-            );
-
-            pub fn validate() {
-                // Referencing all four generated types by their expected names is proof of
-                // consistent naming, the compiler enforces the names at compile time.
-                let _ = core::marker::PhantomData::<SuspensionInterface>;
-                let _ = core::marker::PhantomData::<SuspensionConsumer<LolaRuntime>>;
-                let _ = core::marker::PhantomData::<SuspensionProducer<LolaRuntime>>;
-                let _ = core::marker::PhantomData::<SuspensionOfferedProducer<LolaRuntime>>;
-
-                let interface_id = <SuspensionInterface as Interface>::INTERFACE_ID;
-                assert_eq!(
-                    interface_id,
-                    concat!(module_path!(), "::", "Suspension"),
-                    "Interface ID should be auto-generated from module path and interface name"
-                );
-            }
-        }
-        test_module::validate();
-    }
-
-    #[test]
-    fn test_interface_naming_convention_validation() {
-        mod test_module {
-            use score_com::{CommData, LolaRuntimeImpl as LolaRuntime, ProviderInfo, Publisher, Reloc, Subscriber};
-
-            #[derive(Debug, Reloc, Clone)]
-            #[repr(C)]
-            pub struct Data {
-                pub value: u32,
-            }
-            impl CommData for Data {
-                const ID: &'static str = "Data";
-            }
-
-            score_com::interface!(
-                interface ABS {
-                    status: Event<Data>,
-                }
-            );
-
-            pub fn validate() {
-                // Referencing each generated type by its expected name is itself the proof of
-                // correct naming conventions, the compiler enforces the names at compile time.
-                // Pattern: {Name}Interface, {Name}Consumer, {Name}Producer, {Name}OfferedProducer
-                let _ = core::marker::PhantomData::<ABSInterface>;
-                let _ = core::marker::PhantomData::<ABSConsumer<LolaRuntime>>;
-                let _ = core::marker::PhantomData::<ABSProducer<LolaRuntime>>;
-                let _ = core::marker::PhantomData::<ABSOfferedProducer<LolaRuntime>>;
-            }
-        }
-        test_module::validate();
-    }
+    /// Type-state validator: the same step cannot be repeated to bypass the chain. After
+    /// `update_<field>()` the field is `Init` and a second initialization does not make `offer()`
+    /// available when another member is still missing.
+    ///
+    /// ```compile_fail
+    /// mod my_module {
+    ///     use score_com::{interface, CommData, Reloc, ProviderInfo, Subscriber, Publisher,
+    ///                     FieldPublisher, WithGetter, WithSetter, WithNotifier};
+    ///     #[derive(Debug, Reloc, Clone)]
+    ///     #[repr(C)]
+    ///     pub struct Tire { pub pressure: f32 }
+    ///     impl CommData for Tire { const ID: &'static str = "Tire"; }
+    ///     score_com::interface!(interface Vehicle {
+    ///         left_tire: Field<Tire, WithGetter + WithNotifier>,
+    ///         exhaust: Field<Tire, WithGetter + WithNotifier>,
+    ///     });
+    ///     fn _check<R: score_com::Runtime + ?Sized>(p: VehicleProducer<R>) {
+    ///         let _ = p
+    ///             .init()
+    ///             .update_left_tire(Tire { pressure: 1.0 })
+    ///             .and_then(|v| v.update_left_tire(Tire { pressure: 2.0 }))
+    ///             .map(|v| v.offer());
+    ///     }
+    /// }
+    /// ```
+    #[cfg(doctest)]
+    fn type_state_validator_repeated_update_does_not_complete_chain() {}
 }

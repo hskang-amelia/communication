@@ -39,9 +39,9 @@ use std::sync::Arc;
 use score_log as log;
 
 use score_com_concept::{
-    AllocationFailureReason, Builder, CommData, Error, EventFailedReason, EventSampleMut,
-    InstanceSpecifier, Interface, Producer, ProducerBuilder, ProducerFailedReason, ProviderInfo,
-    Publisher, Result, SampleMaybeUninit, SampleMut, ServiceFailedReason,
+    AllocationFailureReason, Builder, CommData, Error, EventFailedReason, EventSampleMut, InstanceSpecifier, Interface,
+    Producer, ProducerBuilder, ProducerFailedReason, ProviderInfo, Publisher, Result, SampleMaybeUninit, SampleMut,
+    ServiceFailedReason,
 };
 
 use bridge_ffi_rs::*;
@@ -573,10 +573,7 @@ mod test {
     }
 
     // Creates a `LolaProviderInfo<SharedMockBridge>` with a valid heap-backed skeleton handle.
-    fn make_provider_info(
-        interface_id: &'static str,
-        bridge: &SharedMockBridge,
-    ) -> LolaProviderInfo<SharedMockBridge> {
+    fn make_provider_info(interface_id: &'static str, bridge: &SharedMockBridge) -> LolaProviderInfo<SharedMockBridge> {
         LolaProviderInfo::new_for_test(
             InstanceSpecifier::new("/test_instance").expect("valid instance specifier"),
             interface_id,

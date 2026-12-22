@@ -37,16 +37,11 @@ namespace score::mw::com::impl
 {
 
 /**
- * \brief Runtime/entry point to our ara::com implementation.
+ * \brief Runtime/entry point to our mw::com implementation.
  *
- * This is a singleton class, which cares for initialization of the entire ara::com subsystem.
+ * This is a singleton class, which cares for initialization of the entire mw::com subsystem.
  * Initialization is done based on configuration files (manifests), which have been handed over via cmdline to
  * the application.
- *
- * AUTOSAR AP currently does <b>not</b> demand the existence of a Runtime class or singleton, but already hints on it
- * being a maybe future extension. (SWS Communication Management 20-11 chapter 7.1.2 Design decisions).
- *
- * It only demands a static method/func within namespace score::mw::com::runtime
  *
  * \details The singleton implementation is based on a Meyers singleton, which gets returned by getInstanceInternal().
  *          This singleton instance needs to get initialized with a Configuration object.
@@ -69,7 +64,7 @@ class Runtime final : public IRuntime
     friend class RuntimeAttorney;
 
   public:
-    /// \brief static initializer for the runtime. Must be called once per process, which intends to use ara::com
+    /// \brief static initializer for the runtime. Must be called once per process, which intends to use mw::com
     ///        functionality.
     /// \attention Multiple calls to one of the Initialize() overloads shall be avoided. They may have no effect after
     ///            once our Runtime singleton has been created via getInstance()/getInstanceInternal()
@@ -120,10 +115,6 @@ class Runtime final : public IRuntime
     /// \brief Implements score::mw::com::runtime::ResolveInstanceIds
     /// \param specifier specifier for which resolution shall be done.
     /// \return resolved instance identifiers for given _specifier_
-    // Suppress "AUTOSAR C++14 A10-3-1" rule finding: Virtual function declaration shall contain exactly one of the
-    // three specifiers: (1) virtual, (2) override, (3) final. Gcc compiler bug leads to a compiler warning if
-    // override is not added, even if final keyword is there. (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=78010)
-    // coverity[autosar_cpp14_a10_3_1_violation]
     std::vector<InstanceIdentifier> resolve(const InstanceSpecifier& specifier) const final;
 
     /// \brief see IRuntime::GetBindingRuntime
@@ -154,6 +145,9 @@ class Runtime final : public IRuntime
     /// \brief Merges the service types and instances into the already loaded configuration. Returns an error if one of
     /// those entries in the given configuration already exists in this configuration.
     Result<void> MergeAdditionalConfiguration(const Configuration& additional_configuration) noexcept;
+
+    /// \brief Helper to get the configuration from initialization_config_ if set or the default otherwise
+    static Configuration GetConfiguration();
 
     /// \brief pointer to a mock to be used (set via InjectMock())
     static score::mw::com::impl::IRuntime* mock_;

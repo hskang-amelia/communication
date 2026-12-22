@@ -1,5 +1,5 @@
 /********************************************************************************
- * Copyright (c) 2025 Contributors to the Eclipse Foundation
+ * Copyright (c) 2025, 2026 Contributors to the Eclipse Foundation
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information regarding copyright ownership.
@@ -153,17 +153,15 @@ auto GetSearchPathForIdentifier(const EnrichedInstanceIdentifier& enriched_insta
     return search_path;
 }
 
-FlagFile::~FlagFile() noexcept(false)
+FlagFile::~FlagFile() noexcept
 {
     if (is_offered_)
     {
-        const auto flag_file_path = GetFlagFilePath(enriched_instance_identifier_, offer_disambiguator_);
-
-        const auto flag_file_result = filesystem_.standard->Remove(flag_file_path);
+        const auto flag_file_result = filesystem_.standard->Remove(flag_file_path_);
         if (!(flag_file_result.has_value()))
         {
             mw::log::LogFatal("lola") << "Outside tampering! Bailing! Failed to remove flag file"
-                                      << flag_file_path.Native() << ":" << flag_file_result.error();
+                                      << flag_file_path_.Native() << ":" << flag_file_result.error();
             std::terminate();
         }
     }
@@ -208,12 +206,11 @@ auto FlagFile::Make(EnrichedInstanceIdentifier enriched_instance_identifier,
         return score::MakeUnexpected(ComErrc::kBindingFailure, "Could not set permissions on flag file");
     }
     mw::log::LogDebug("lola") << "created flag file for service:" << flag_file_path.Native();
-    return FlagFile{std::move(enriched_instance_identifier), offer_disambiguator, std::move(filesystem)};
+    return FlagFile{flag_file_path, std::move(filesystem)};
 }
 
 FlagFile::FlagFile(FlagFile&& other) noexcept
-    : enriched_instance_identifier_{std::move(other.enriched_instance_identifier_)},
-      offer_disambiguator_{other.offer_disambiguator_},
+    : flag_file_path_{std::move(other.flag_file_path_)},
       is_offered_{other.is_offered_},
       filesystem_{std::move(other.filesystem_)}
 {
@@ -222,15 +219,15 @@ FlagFile::FlagFile(FlagFile&& other) noexcept
 
 auto FlagFile::Exists(const EnrichedInstanceIdentifier& enriched_instance_identifier) -> bool
 {
-    return !GetMatchingFlagFilePaths(enriched_instance_identifier).empty();
+    return !GetMatchingPaths(enriched_instance_identifier).empty();
 }
 
-// Suppress "AUTOSAR C++14 A15-5-3" rule findings. This rule states: "The std::terminate() function shall not be called
-// implicitly". This is a false positive, std::terminate() is implicitly called from 'status.value()' in case the status
-// doesn't have value but as we check before with 'has_value()' so no way for throwing std::bad_optional_access which
-// leds to std::terminate().
-// This suppression should be removed after fixing [Ticket-173043](broken_link_j/Ticket-173043)
-// coverity[autosar_cpp14_a15_5_3_violation : FALSE]
+auto FlagFile::GetMatchingPaths(const EnrichedInstanceIdentifier& enriched_instance_identifier)
+    -> std::vector<filesystem::Path>
+{
+    return GetMatchingFlagFilePaths(enriched_instance_identifier);
+}
+
 auto FlagFile::CreateSearchPath(const EnrichedInstanceIdentifier& enriched_instance_identifier,
                                 const filesystem::Filesystem& filesystem) -> Result<filesystem::Path>
 {
@@ -250,11 +247,25 @@ auto FlagFile::CreateSearchPath(const EnrichedInstanceIdentifier& enriched_insta
         const Result<filesystem::FileStatus> status = filesystem.standard->Status(path);
         if (status.has_value())
         {
-            if ((status.value().Type() == filesystem::FileType::kDirectory) &&
-                (status.value().Permissions() == ALL_PERMISSIONS))
+            if (status.value().Type() == filesystem::FileType::kDirectory)
             {
-                result = Result<void>{};
-                break;
+                if (status.value().Permissions() == ALL_PERMISSIONS)
+                {
+                    result = Result<void>{};
+                    break;
+                }
+
+                // A creator may have died after mkdir applied its umask but before setting the required permissions.
+                const auto permission_result = filesystem.standard->Permissions(
+                    path, ALL_PERMISSIONS, filesystem::PermOptions::kReplace | filesystem::PermOptions::kNoFollow);
+                if (permission_result.has_value())
+                {
+                    mw::log::LogInfo("lola") << "Completed permissions on existing offer path" << path;
+                    result = Result<void>{};
+                    break;
+                }
+                mw::log::LogError("lola")
+                    << "Failed to complete permissions on offer path" << path << ":" << permission_result.error();
             }
         }
 
@@ -272,13 +283,8 @@ auto FlagFile::CreateSearchPath(const EnrichedInstanceIdentifier& enriched_insta
     return path;
 }
 
-FlagFile::FlagFile(EnrichedInstanceIdentifier enriched_instance_identifier,
-                   const Disambiguator offer_disambiguator,
-                   filesystem::Filesystem filesystem)
-    : enriched_instance_identifier_{std::move(enriched_instance_identifier)},
-      offer_disambiguator_{offer_disambiguator},
-      is_offered_{true},
-      filesystem_{std::move(filesystem)}
+FlagFile::FlagFile(filesystem::Path flag_file_path, filesystem::Filesystem filesystem)
+    : flag_file_path_{std::move(flag_file_path)}, is_offered_{true}, filesystem_{std::move(filesystem)}
 {
 }
 

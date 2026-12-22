@@ -19,6 +19,11 @@
 //! `Future`; the C++ binding supports one call in flight (`kCallQueueSize == 1`), so every call uses
 //! queue position 0.
 //!
+//! Provider handlers return a `Future` (`MethodHandlerCall`). LoLa sends the reply as soon as the C++
+//! handler callback returns, so the future is driven to completion on that callback thread with
+//! `futures::executor::block_on` (the fallback described in the method design document). An
+//! application executor hook is not supported yet.
+//!
 //! Field get/set use the typed field FFI instead (see `LolaFieldAccess`).
 use core::any::TypeId;
 use core::cell::Cell;
@@ -31,8 +36,8 @@ use core::ptr::NonNull;
 use bridge_ffi_rs::{FFIBridge, FatPtr, ProxyMethodBinding, SkeletonMethodBinding};
 use score_com_concept::{
     CommData, Error, MethodArgs, MethodArgsAllocate, MethodArgsPtrTuple, MethodCaller, MethodFailedReason,
-    MethodHandler, MethodHandlerCall, MethodInArgAllocator, MethodInArgMaybeUninit, MethodInArgPtr,
-    MethodReturnSample, Result, ZeroCopyArgs,
+    MethodHandler, MethodHandlerCall, MethodInArgAllocator, MethodInArgMaybeUninit, MethodInArgPtr, MethodReturnSample,
+    Result, ZeroCopyArgs,
 };
 use score_log as log;
 
@@ -124,9 +129,9 @@ impl<Args: MethodArgs, Return: CommData, B: FFIBridge> MethodCaller<Args, Return
         Self: Sized,
     {
         // One ProxyBase per caller, as LolaSubscribableImpl does per event subscriber.
-        let handle = instance_info
-            .get_handle()
-            .ok_or(Error::ConsumerError(score_com_concept::ConsumerFailedReason::ServiceHandleNotFound))?;
+        let handle = instance_info.get_handle().ok_or(Error::ConsumerError(
+            score_com_concept::ConsumerFailedReason::ServiceHandleNotFound,
+        ))?;
         let proxy = NativeProxyBase::new(instance_info.bridge(), instance_info.interface_id(), handle)?;
 
         // SAFETY: proxy.as_ptr() is a valid, just-created ProxyBase*.
@@ -135,8 +140,8 @@ impl<Args: MethodArgs, Return: CommData, B: FFIBridge> MethodCaller<Args, Return
                 .bridge()
                 .get_method_from_proxy(proxy.as_ptr(), instance_info.interface_id(), method_name)
         };
-        let binding = NonNull::new(raw_binding)
-            .ok_or(Error::MethodError(MethodFailedReason::MethodCallerCreationFailed))?;
+        let binding =
+            NonNull::new(raw_binding).ok_or(Error::MethodError(MethodFailedReason::MethodCallerCreationFailed))?;
 
         Ok(Self {
             binding,
@@ -153,11 +158,9 @@ impl<Args: MethodArgs, Return: CommData, B: FFIBridge> MethodCaller<Args, Return
             if size > 0 {
                 // SAFETY: self.binding is valid; only called for methods with in-arguments, as
                 // GetInArgsBuffer requires.
-                let (buf_ptr, buf_len) = unsafe {
-                    self.bridge
-                        .proxy_method_get_in_args_buffer(self.binding.as_ptr(), 0)
-                }
-                .ok_or(Error::MethodError(MethodFailedReason::InArgsBufferUnavailable))?;
+                let (buf_ptr, buf_len) =
+                    unsafe { self.bridge.proxy_method_get_in_args_buffer(self.binding.as_ptr(), 0) }
+                        .ok_or(Error::MethodError(MethodFailedReason::InArgsBufferUnavailable))?;
                 // A smaller buffer means the C++ and Rust argument layouts disagree; writing would
                 // overflow it.
                 if buf_len < size {
@@ -178,11 +181,8 @@ impl<Args: MethodArgs, Return: CommData, B: FFIBridge> MethodCaller<Args, Return
         let (size, _align) = Args::layout();
         let buffer = if size > 0 {
             // SAFETY: as in invoke_with_copy.
-            let (ptr, _len) = unsafe {
-                self.bridge
-                    .proxy_method_get_in_args_buffer(self.binding.as_ptr(), 0)
-            }
-            .ok_or(Error::MethodError(MethodFailedReason::InArgsBufferUnavailable))?;
+            let (ptr, _len) = unsafe { self.bridge.proxy_method_get_in_args_buffer(self.binding.as_ptr(), 0) }
+                .ok_or(Error::MethodError(MethodFailedReason::InArgsBufferUnavailable))?;
             ptr
         } else {
             // Args == (): alloc_uninit never calls allocate::<T>(), so the null buffer is never used.
@@ -316,8 +316,8 @@ impl<Args: MethodArgs, Return: CommData, B: FFIBridge> MethodHandler<Args, Retur
                 method_name,
             )
         };
-        let binding = NonNull::new(raw_binding)
-            .ok_or(Error::MethodError(MethodFailedReason::MethodHandlerCreationFailed))?;
+        let binding =
+            NonNull::new(raw_binding).ok_or(Error::MethodError(MethodFailedReason::MethodHandlerCreationFailed))?;
 
         Ok(Self {
             binding,
@@ -338,7 +338,10 @@ impl<Args: MethodArgs, Return: CommData, B: FFIBridge> MethodHandler<Args, Retur
                 Some((ptr, _len)) => unsafe { Args::read_from(ptr as *const u8) },
                 None => unsafe { Args::read_from(core::ptr::null()) },
             };
-            let result: Return = handler.call(&args);
+            // LoLa replies as soon as this callback returns, so the handler future is driven to
+            // completion here on the callback thread (the block_on fallback of the method design;
+            // an application executor hook is not supported yet).
+            let result: Return = futures::executor::block_on(handler.call(&args));
             if let Some((ptr, _len)) = return_buf {
                 // SAFETY: ptr is the live return-value buffer for this call, sized and aligned for
                 // Return by the C++ binding.
@@ -355,7 +358,10 @@ impl<Args: MethodArgs, Return: CommData, B: FFIBridge> MethodHandler<Args, Retur
         // SAFETY: self.binding is valid while self._provider is alive; fat_ptr references the closure
         // above. On success C++ keeps it for the process lifetime (SkeletonMethodBinding has no
         // unregister hook).
-        let registered = unsafe { self.bridge.skeleton_method_register_handler(self.binding.as_ptr(), &fat_ptr) };
+        let registered = unsafe {
+            self.bridge
+                .skeleton_method_register_handler(self.binding.as_ptr(), &fat_ptr)
+        };
         if !registered {
             // C++ never took ownership, so free the closure here.
             drop(unsafe { Box::from_raw(raw) });
@@ -383,9 +389,9 @@ impl<B: FFIBridge> LolaFieldAccess<B> {
     /// `method_name` is the `interface!` macro's `"{field}_get"`/`"{field}_set"` member name;
     /// `suffix` is stripped from it to get the field name the C++ registry knows.
     fn new(method_name: &str, suffix: &str, instance_info: LolaConsumerInfo<B>) -> Result<Self> {
-        let handle = instance_info
-            .get_handle()
-            .ok_or(Error::ConsumerError(score_com_concept::ConsumerFailedReason::ServiceHandleNotFound))?;
+        let handle = instance_info.get_handle().ok_or(Error::ConsumerError(
+            score_com_concept::ConsumerFailedReason::ServiceHandleNotFound,
+        ))?;
         let proxy = NativeProxyBase::new(instance_info.bridge(), instance_info.interface_id(), handle)?;
         let field_name = method_name.strip_suffix(suffix).unwrap_or(method_name).to_owned();
         Ok(Self {
@@ -465,7 +471,9 @@ impl<T: CommData + Debug, B: FFIBridge> MethodCaller<(), T, LolaRuntimeImpl<B>> 
         // A getter has no arguments: alloc_uninit for () never calls allocate::<T>(), so the null
         // buffer is never dereferenced.
         let allocator = LolaMethodInArgAllocator::new(core::ptr::null_mut());
-        Ok(<() as MethodArgsAllocate<LolaMethodInArgAllocator>>::alloc_uninit(&allocator))
+        Ok(<() as MethodArgsAllocate<LolaMethodInArgAllocator>>::alloc_uninit(
+            &allocator,
+        ))
     }
 
     #[allow(clippy::manual_async_fn)]
@@ -604,17 +612,19 @@ mod test {
         mock.expect_proxy_method_get_return_value_buffer()
             .in_sequence(&mut seq)
             .returning(move |_, _| Some((return_addr as *mut u8, return_len)));
-        mock.expect_proxy_method_do_call().in_sequence(&mut seq).returning(move |_, _| {
-            // SAFETY: plays the C++ side of this call for the test: in_args_addr/return_addr were
-            // just handed out (and are still live) via the two mocked buffer-accessors above, and
-            // in_args_addr already holds a value invoke_with_copy serialized with this exact codec.
-            let (arg,): (MethodTestArg,) =
-                unsafe { <(MethodTestArg,) as MethodArgsCodec>::read_from(in_args_addr as *const u8) };
-            unsafe {
-                (return_addr as *mut MethodTestArg).write(MethodTestArg { value: arg.value * 2 });
-            }
-            true
-        });
+        mock.expect_proxy_method_do_call()
+            .in_sequence(&mut seq)
+            .returning(move |_, _| {
+                // SAFETY: plays the C++ side of this call for the test: in_args_addr/return_addr were
+                // just handed out (and are still live) via the two mocked buffer-accessors above, and
+                // in_args_addr already holds a value invoke_with_copy serialized with this exact codec.
+                let (arg,): (MethodTestArg,) =
+                    unsafe { <(MethodTestArg,) as MethodArgsCodec>::read_from(in_args_addr as *const u8) };
+                unsafe {
+                    (return_addr as *mut MethodTestArg).write(MethodTestArg { value: arg.value * 2 });
+                }
+                true
+            });
 
         let prox_cleanup = proxy_alloc.clone();
         mock.expect_destroy_proxy().in_sequence(&mut seq).returning(move |ptr| {
@@ -625,8 +635,7 @@ mod test {
         let handle = HandleType::default();
         let proxy = NativeProxyBase::<SharedMockBridge>::new(&bridge, "TestInterface", &handle)
             .expect("NativeProxyBase::new should succeed with mock create_proxy");
-        let binding =
-            NonNull::new(binding_alloc.allocate()).expect("mock binding allocation should not fail");
+        let binding = NonNull::new(binding_alloc.allocate()).expect("mock binding allocation should not fail");
 
         let caller = LolaMethodCaller::<(MethodTestArg,), MethodTestArg, SharedMockBridge> {
             binding,
@@ -654,7 +663,9 @@ mod test {
         let mut mock = MockFFIBridge::new();
         let proxy_alloc = MockPointerAllocator::<ProxyBase>::new();
         let prox = proxy_alloc.clone();
-        mock.expect_create_proxy().times(2).returning(move |_, _| prox.allocate());
+        mock.expect_create_proxy()
+            .times(2)
+            .returning(move |_, _| prox.allocate());
 
         mock.expect_proxy_field_get()
             .times(1)
@@ -666,9 +677,8 @@ mod test {
                 Ok(())
             });
         let mut set_calls = 0;
-        mock.expect_proxy_field_set()
-            .times(2)
-            .returning(move |_proxy, _interface_id, field_id, in_value, out_value| {
+        mock.expect_proxy_field_set().times(2).returning(
+            move |_proxy, _interface_id, field_id, in_value, out_value| {
                 assert_eq!(field_id, "speed");
                 set_calls += 1;
                 if set_calls == 2 {
@@ -676,9 +686,14 @@ mod test {
                 }
                 // SAFETY: plays the C++ side: in_value is a live MethodTestArg, out_value valid storage.
                 let requested = unsafe { (in_value as *const MethodTestArg).read() };
-                unsafe { (out_value as *mut MethodTestArg).write(MethodTestArg { value: requested.value.min(100) }) };
+                unsafe {
+                    (out_value as *mut MethodTestArg).write(MethodTestArg {
+                        value: requested.value.min(100),
+                    })
+                };
                 Ok(())
-            });
+            },
+        );
 
         let prox_cleanup = proxy_alloc.clone();
         mock.expect_destroy_proxy().times(2).returning(move |ptr| {
@@ -706,8 +721,8 @@ mod test {
             access: make_access(&bridge),
             _phantom: PhantomData,
         };
-        let accepted = block_on_ready(setter.invoke_with_copy((MethodTestArg { value: 250 },)))
-            .expect("set should succeed");
+        let accepted =
+            block_on_ready(setter.invoke_with_copy((MethodTestArg { value: 250 },))).expect("set should succeed");
         assert_eq!(*accepted, MethodTestArg { value: 100 });
 
         match block_on_ready(setter.invoke_with_copy((MethodTestArg { value: 1 },))) {

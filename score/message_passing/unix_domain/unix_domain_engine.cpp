@@ -21,14 +21,14 @@
 namespace score::message_passing
 {
 
-UnixDomainEngine::UnixDomainEngine(score::cpp::pmr::memory_resource* memory_resource, LoggingCallback logger) noexcept
-    : memory_resource_{memory_resource},
-      os_resources_{GetDefaultOsResources(memory_resource)},
-      logger_{std::move(logger)},
+UnixDomainEngine::UnixDomainEngine(EngineConfig config) noexcept
+    : memory_resource_{config.memory_resource},
+      os_resources_{GetDefaultOsResources(config.memory_resource)},
+      logger_{std::move(config.logger)},
       quit_flag_{false},
-      poll_fds_{memory_resource},
-      poll_endpoints_{memory_resource},
-      posix_receive_buffer_{memory_resource}
+      poll_fds_{config.memory_resource},
+      poll_endpoints_{config.memory_resource},
+      posix_receive_buffer_{config.memory_resource}
 {
     std::ignore = os_resources_.unistd->pipe(pipe_fds_.data());
 
@@ -98,33 +98,31 @@ void UnixDomainEngine::RegisterPosixEndpoint(PosixEndpointEntry& endpoint) noexc
 
     if (posix_receive_buffer_.size() < endpoint.max_receive_size)
     {
-        posix_receive_buffer_.resize(endpoint.max_receive_size);
+        posix_receive_buffer_.resize(static_cast<std::size_t>(endpoint.max_receive_size));
     }
 
-    std::int16_t events = 0;
+    std::uint32_t events = 0U;
     if (!endpoint.input.empty())
     {
-        // NOLINTNEXTLINE(hicpp-signed-bitwise): POLL* are non-negative POSIX constants and pollfd::events is signed
-        events |= POLLIN;
+        events |= static_cast<std::uint32_t>(POLLIN);
     }
     if (!endpoint.output.empty())
     {
         // TODO: not used/not supported yet
-        // NOLINTNEXTLINE(hicpp-signed-bitwise): POLL* are non-negative POSIX constants and pollfd::events is signed
-        events |= POLLOUT;
+        events |= static_cast<std::uint32_t>(POLLOUT);
     }
-    const auto found = std::find_if(poll_fds_.begin(), poll_fds_.end(), [](pollfd& poll) noexcept {
+    const auto found = std::find_if(poll_fds_.begin(), poll_fds_.end(), [](const pollfd& poll) noexcept {
         return poll.fd < 0;
     });
     if (found != poll_fds_.end())
     {
-        *found = {endpoint.fd, events, 0};
+        *found = {endpoint.fd, static_cast<std::int16_t>(events), 0};
         const auto i = static_cast<std::size_t>(std::distance(poll_fds_.begin(), found));
         poll_endpoints_[i] = &endpoint;
     }
     else
     {
-        std::ignore = poll_fds_.emplace_back(pollfd{endpoint.fd, events, 0});
+        std::ignore = poll_fds_.emplace_back(pollfd{endpoint.fd, static_cast<std::int16_t>(events), 0});
         std::ignore = poll_endpoints_.emplace_back(&endpoint);
     }
     posix_endpoint_list_.push_back(endpoint);
@@ -286,7 +284,7 @@ score::cpp::expected<score::cpp::span<const std::uint8_t>, score::os::Error> Uni
     {
         return score::cpp::make_unexpected(score::os::Error::createFromErrno(EIO));
     }
-    return score::cpp::span<const std::uint8_t>{posix_receive_buffer_.data(), size};
+    return score::cpp::span<const std::uint8_t>{posix_receive_buffer_.data(), message_size};
 }
 
 void UnixDomainEngine::SendPipeEvent(PipeEvent pipe_event) noexcept

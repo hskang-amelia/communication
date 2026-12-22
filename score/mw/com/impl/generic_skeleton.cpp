@@ -46,6 +46,7 @@ std::string_view GetEventName(const InstanceIdentifier& identifier, std::string_
             }
             return {};
         },
+#if defined(SCORE_MW_COM_SOMEIP_BINDING_ENABLED)
         [&](const SomeIpServiceTypeDeployment& deployment) -> std::string_view {
             const auto it = deployment.events_.find(std::string{search_name});
             if (it != deployment.events_.end())
@@ -54,6 +55,7 @@ std::string_view GetEventName(const InstanceIdentifier& identifier, std::string_
             }
             return {};
         },
+#endif
         [](const score::cpp::blank&) noexcept -> std::string_view {
             return {};
         });
@@ -147,19 +149,9 @@ Result<GenericSkeleton> GenericSkeleton::Create(const InstanceIdentifier& identi
     return skeleton;
 }
 
-ServiceElementMapView<GenericSkeletonEvent> GenericSkeleton::GetEvents() const noexcept
+GenericSkeleton::EventMapView GenericSkeleton::GetEvents() const noexcept
 {
     return ServiceElementMapViewFactory<GenericSkeletonEvent>::Create(*events_);
-}
-
-Result<void> GenericSkeleton::OfferService()
-{
-    return SkeletonBase::OfferService();
-}
-
-void GenericSkeleton::StopOfferService()
-{
-    SkeletonBase::StopOfferService();
 }
 
 GenericSkeleton::GenericSkeleton(const InstanceIdentifier& identifier, std::unique_ptr<SkeletonBinding> binding)
